@@ -6,6 +6,10 @@
 //! card or takes the yes. The yes is kept as a [`PublishPlan`] with the card's row, and holds for
 //! that app, base, title, save and number of people or fewer. The publish reads the plan's save,
 //! not the newest one. A lookup that fails refuses: it never falls back to a private publish.
+//!
+//! Only the owner changes who may press a button that is for approvers in the newest version
+//! (TA-R137). The plan keeps the buttons the publish would open, and the publish asks again who
+//! the owner is, at each wait and in the commit.
 
 use std::collections::HashMap;
 use std::sync::{mpsc, Mutex};
@@ -13,6 +17,7 @@ use std::time::Duration;
 
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
+use vam_spec::app_files::Mark;
 
 use super::{newest_save, parse_args, read_with, small_app_job, source_of, Args, BEING_MADE, TOOL};
 use crate::app_place::LinkedApp;
@@ -61,6 +66,9 @@ pub(crate) struct PublishPlan {
     pub title: String,
     pub people: Reach,
     pub save: Save,
+    /// The buttons for approvers in `base` that the publish would open or take away.
+    #[serde(default)]
+    pub opens: Vec<String>,
 }
 
 /// A publish from a linked folder.
@@ -156,13 +164,14 @@ pub(crate) fn decide(
 ) -> Result<Next, ToolFailure> {
     let page = checked(store, linked)?;
     let people = store.reach_of_app(&page.page_id).map_err(|_| unread())?;
-    let now = |save: Save| PublishPlan {
+    let now = |save: Save, opens: Vec<String>| PublishPlan {
         page_id: page.page_id.clone(),
         base: linked.app.link.base_version,
         app_title: page.title.clone(),
         title: linked.args.title.clone(),
         people,
         save,
+        opens,
     };
     let layout = crate::use_app::layout();
     if said_yes {
@@ -171,13 +180,17 @@ pub(crate) fn decide(
             // Fewer people need no new card.
             let held = PublishPlan {
                 people: people.max(plan.people),
-                ..now(plan.save.clone())
+                ..now(plan.save.clone(), plan.opens.clone())
             };
             if held != plan {
                 return Err(ToolFailure::refused(CHANGED));
             }
-            readable(store, &layout, linked, &plan.save)
+            let buttons = readable(store, &layout, linked, &plan.save)
                 .map_err(|_| ToolFailure::refused(SAVE_GONE))?;
+            let (opens, _) = opened(store, &layout, linked, &page, buttons.as_deref())?;
+            if opens != plan.opens {
+                return Err(ToolFailure::refused(CHANGED));
+            }
             return Ok(Next::Go(plan));
         }
     }
@@ -195,10 +208,11 @@ pub(crate) fn decide(
         round: commit.round,
         hash: commit.manifest_hash,
     };
-    readable(store, &layout, linked, &save).map_err(ToolFailure::refused)?;
-    let plan = now(save);
+    let buttons = readable(store, &layout, linked, &save).map_err(ToolFailure::refused)?;
+    let (opens, loosened) = opened(store, &layout, linked, &page, buttons.as_deref())?;
+    let plan = now(save, opens);
     Ok(Next::Ask {
-        message: message(store, linked, &page, &plan),
+        message: message(store, linked, &page, &plan, &loosened),
         locked_reason: LOCKED,
         plan,
     })
@@ -262,6 +276,53 @@ pub(super) fn not_the_newest(store: &SqliteWorkflowStore, page: &PageRow, base: 
     )
 }
 
+/// The buttons of the saved files by name, and whether each is for approvers.
+type Buttons = Vec<(String, bool)>;
+
+/// The buttons that are for approvers in the newest version and would not be with `buttons`: all
+/// of them by name, and those that are still there, which anyone who may press can then press.
+/// Only the owner may publish that (TA-R137). `buttons` is `None` for files that the reader
+/// refuses, which the publish refuses too.
+fn opened(
+    store: &SqliteWorkflowStore,
+    layout: &vam_storage::Drive9Layout,
+    linked: &Linked,
+    page: &PageRow,
+    buttons: Option<&[(String, bool)]>,
+) -> Result<(Vec<String>, Vec<String>), ToolFailure> {
+    let Some(buttons) = buttons else {
+        return Ok(Default::default());
+    };
+    let newest = store
+        .get_page_version(&page.page_id, page.current_version)
+        .map_err(|_| unread())?
+        .ok_or_else(unread)?;
+    let newest = crate::app_call::read_pinned_manifest(layout, page, &newest.manifest_hash)
+        .map_err(|_| unread())?;
+    let mut opens = Vec::new();
+    let mut loosened = Vec::new();
+    for name in newest.approvers_only_buttons() {
+        match buttons.iter().find(|(button, _)| button == name) {
+            Some((_, true)) => continue,
+            Some((_, false)) => loosened.push(name.to_string()),
+            None => {}
+        }
+        opens.push(name.to_string());
+    }
+    if !opens.is_empty() && linked.person != page.owner_user_id {
+        return Err(ToolFailure::refused(only_the_owner(&opens)));
+    }
+    Ok((opens, loosened))
+}
+
+/// The words for someone who is not the owner and would open `buttons` (TA-R137).
+pub(super) fn only_the_owner(buttons: &[String]) -> String {
+    format!(
+        "page_refused: only the owner can change who may press this: {}",
+        one_line(&buttons.join(", "), MAX_TITLE)
+    )
+}
+
 /// Reads the app's files of `save`, off the runtime and for at most [`READ_WAIT`]: the gate is
 /// not async, and a microVM's save is read in one.
 fn readable(
@@ -269,7 +330,7 @@ fn readable(
     layout: &vam_storage::Drive9Layout,
     linked: &Linked,
     save: &Save,
-) -> Result<(), String> {
+) -> Result<Option<Buttons>, String> {
     const NOT_READ: &str = "page_not_saved: the saved files could not be read";
     let source = source_of(
         store,
@@ -293,7 +354,15 @@ fn readable(
                     let job = small_app_job(&path);
                     runtime
                         .block_on(read_with(&layout, source, &path, job))
-                        .map(drop)
+                        .map(|read| {
+                            let app = read.value.app.ok()?;
+                            let buttons = app.actions.into_iter();
+                            Some(
+                                buttons
+                                    .map(|a| (a.name, a.mark == Mark::Approvers))
+                                    .collect(),
+                            )
+                        })
                         .map_err(|e| e.text().to_string())
                 });
             let _ = send.send(read);
@@ -312,6 +381,7 @@ fn message(
     linked: &Linked,
     page: &PageRow,
     plan: &PublishPlan,
+    loosened: &[String],
 ) -> String {
     let whose = if page.owner_user_id == linked.person {
         shared::Shared::Own
@@ -335,6 +405,12 @@ fn message(
     ];
     if plan.title != page.title {
         lines.push(format!("New title: \"{}\"", quoted(&plan.title)));
+    }
+    if !loosened.is_empty() {
+        lines.push(format!(
+            "Anyone who may press can now press: {}",
+            one_line(&loosened.join(", "), MAX_TITLE)
+        ));
     }
     lines.join("\n")
 }

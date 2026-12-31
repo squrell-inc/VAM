@@ -6,22 +6,33 @@ use vam_core::{CidAllocator, MockVmm};
 use super::app_place::{move_out, moved_page, sql};
 use super::presses::pressing;
 use super::*;
+use crate::app_events::Happened;
 use crate::app_queue::{queues, Turn};
 use crate::manager::SessionManager;
 use crate::page_calls::{input_hash, NewCall, Reply, KIND_VERSION_RESTORE};
 use crate::page_restore::{self, RestoreJob};
 use crate::page_share::{Audience, Level, Named};
+use crate::pages::NewVersion;
 
 /// The app with two versions, the second with another screen, in its own place; ann may change
 /// it and bob may use it.
 async fn shared() -> (World, String) {
+    shared_with(&[ACTIONS]).await
+}
+
+/// [`shared`], with a version for each of these buttons after the first one.
+async fn shared_with(versions: &[&str]) -> (World, String) {
     let mut world = pressing().await;
-    let second = SCREEN.replace("\"None\"", "\"Nothing yet\"");
-    world.write_small(SNACKS, TABLES);
-    world
-        .chat
-        .write(&format!("apps/{SNACKS}/app.blocks"), second.as_bytes());
-    world.publish(SNACKS).await.unwrap();
+    let screen = SCREEN.replace("\"None\"", "\"Nothing yet\"");
+    for actions in versions {
+        world.write_small(SNACKS, TABLES);
+        let files = [("actions.sql", *actions), ("app.blocks", screen.as_str())];
+        for (file, text) in files {
+            let path = format!("apps/{SNACKS}/{file}");
+            world.chat.write(&path, text.as_bytes());
+        }
+        world.publish(SNACKS).await.unwrap();
+    }
     let id = world.page(SNACKS).page_id;
     move_out(&world);
     let store = &world.chat.node.store;
@@ -95,6 +106,22 @@ async fn an_editor_goes_back_once_for_each_key() {
     );
     assert_eq!(moved_page(&world, &id).current_version, 3);
     assert_eq!(store.newest_call_state(&id, None).unwrap(), None);
+    // The owner's activity list tells it as a going back, once (TA-R187).
+    let activity = store.app_activity(&id, None, 50).unwrap();
+    let back: Vec<_> = activity
+        .iter()
+        .filter_map(|(_, happened)| match happened {
+            Happened::Published {
+                user_id,
+                made_from,
+                went_back: true,
+                ..
+            } => Some((user_id.as_str(), *made_from)),
+            Happened::Press { .. } => panic!("a going back is no press"),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(back, [("ann", Some(1))]);
 }
 
 #[tokio::test]
@@ -195,6 +222,68 @@ async fn who_may_change_reads_the_versions_without_the_runs() {
     assert!(body["versions"][1].get("runId").is_none(), "{body}");
     assert_eq!(versions(&world, &id, "bob").await.0, 404);
     assert_eq!(versions(&world, &id, "mallory").await.0, 404);
+}
+
+#[tokio::test]
+async fn only_the_owner_goes_back_past_a_button_for_approvers() {
+    let marked = |mark: &str| {
+        format!(
+            "{ACTIONS}\n-- name: approve (id: integer) {mark} \"Approved\"\n\
+             update snack set title = title where id = :id;\n"
+        )
+    };
+    let (free, only) = (marked(":free"), marked(":approvers"));
+    // Version 3 marked a button that version 2 had free, and that version 1 had not at all.
+    let (world, id) = shared_with(&[&free, &only]).await;
+    let owner = moved_page(&world, &id).owner_user_id;
+    for version in [1, 2] {
+        let key = format!("r{version}");
+        let reply = back(&world, &id, "ann", &key, version, Some(3)).await;
+        assert_eq!(said(&reply), (403, "owner_only"), "{reply:?}");
+        let words = "only the owner can change who may press this: approve";
+        assert_eq!(reply.body["message"], words);
+    }
+    assert_eq!(moved_page(&world, &id).current_version, 3);
+    let reply = back(&world, &id, &owner, "o1", 2, Some(3)).await;
+    assert_eq!(said(&reply), (200, ""), "{reply:?}");
+    // Back to the mark: nothing is opened, so an editor may.
+    let reply = back(&world, &id, "ann", "r3", 3, Some(4)).await;
+    assert_eq!(said(&reply), (200, ""), "{reply:?}");
+
+    // The commit asks who the owner is too.
+    let page = moved_page(&world, &id);
+    let store = &world.chat.node.store;
+    let newest = store.get_page_version(&id, 5).unwrap().unwrap();
+    let version = NewVersion {
+        owner_user_id: &owner,
+        space_id: &page.space_id,
+        path: &page.path,
+        kind: "app",
+        title: &page.title,
+        size: None,
+        refresh_note: None,
+        agent_urn: "",
+        agent_version: "",
+        thread_id: "",
+        manifest_hash: &newest.manifest_hash,
+        source_manifest: None,
+        run_id: "",
+        call_id: "",
+        bytes_total: 0,
+        asset_count: 0,
+        clean_report: "[]",
+        published_by: Some("ann"),
+        made_from: Some(1),
+    };
+    let commit = |opens_buttons| {
+        let answer = |new| Reply::ok(json!({ "version": new }));
+        store
+            .publish_restored_version(&version, &id, 5, opens_buttons, "none", answer)
+            .unwrap()
+    };
+    assert!(commit(true).is_none());
+    assert_eq!(moved_page(&world, &id).current_version, 5);
+    assert!(commit(false).is_some());
 }
 
 /// Gives `who` this level, or no access.

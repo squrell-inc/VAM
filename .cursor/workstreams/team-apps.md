@@ -1035,7 +1035,7 @@ All are new, `needs: process`, `status: pending` with `expectFail: { step, class
 | W5 | 5.14 to 5.17 | Sonnet high | Security and concurrency: two workspaces, the line, one commit | `page_publish.rs`, `page_publish/{in_the_line,shared}.rs`, `pages.rs` | W4 | L, 900 | [x] |
 | W6 | 5.18 to 5.20 | Sonnet medium | A new route, on checks, line and keys that are there | new `page_restore.rs`, `api/pages.rs`, `page_calls.rs` | W5 | M, 600 | [x] |
 | W7 | 5.21, 5.22 | Sonnet low | Texts, types, statuses | `openapi.yaml`, `apps.head.md`, docs | W6 | S, 300 | [x] |
-| W8 | 5.23, 5.24 | Sonnet high | Security: who may open an approval | `page_publish/card.rs`, `page_restore.rs` | W6, **TA6 W1** | S, 250 | [ ] |
+| W8 | 5.23, 5.24 | Sonnet high | Security: who may open an approval | `page_publish/card.rs`, `page_restore.rs` | W6, **TA6 W1** | S, 250 | [x] |
 
 W1 and W2 share no file and may run side by side in two worktrees.
 
@@ -1128,9 +1128,9 @@ W1 and W2 share no file and may run side by side in two worktrees.
 **T7:** `cargo test -p vam-orchestrator --lib -- pages_skill use_app openapi`; `npm run check:gen` in `sdk/typescript`; `cargo run -p vam-e2e -- check`.
 
 ### W8: who may open an approval
-- [ ] `TA-5.23` **Refused for all but the owner** (the addition at R137, R146). One function, `opened_buttons(newest, new)`, over the marks of both `actions.sql`. A publish: at the gate if the save can be read there, else before the line, and always again in the line; `page_refused:`. A going back: in the line, 403 `owner_only`. If the newest version's
+- [x] `TA-5.23` **Refused for all but the owner** (the addition at R137, R146). One function, `opened_buttons(newest, new)`, over the marks of both `actions.sql`. A publish: at the gate if the save can be read there, else before the line, and always again in the line; `page_refused:`. A going back: in the line, 403 `owner_only`. If the newest version's
   marks can't be read: refused. Tests: `:free`, `:ask`, gone, renamed, another button added; a mark that came while the card was open; an owner who changed meanwhile.
-- [ ] `TA-5.24` **The owner's card** names each such button: "Anyone who may press can now press: approve". It is part of the yes. The words in `openapi.yaml`; the scenario green. An owner who goes back is not refused, and no answer changes.
+- [x] `TA-5.24` **The owner's card** names each such button: "Anyone who may press can now press: approve". It is part of the yes. The words in `openapi.yaml`; the scenario green. An owner who goes back is not refused, and no answer changes.
 
 **Needs from TA6, and no more: its W1** (`TA-6.2`, `TA-6.3`: `Mark::Approvers` in `vam-spec/src/app_files`, and `approversOnly` in the published `page.json` with `AppManifest::approvers_only`). Not the picking of approvers (its W3), the check at a press (its W4) or the activity. TA6 gets from here `published_by`, `made_from` (its
 `who_published`), and the kind `version_restore`, which its list must not show as a press.
@@ -1325,6 +1325,7 @@ R200: 7.2, 7.6. R201: 7.3 to 7.5. R202: 7.4, 7.5. R203: 7.10. R204: 7.1, 7.2. R2
 | 2026-12-31 | 7 | W3: the notice, no earlier chat or run for the new owner, `openapi.yaml`, docs. Phase 4 merged in. Scoreboard: `an-owner-passes-an-app-on` active; the CI line (11) and phase 4's 4 shared-app scenarios pass; lib tests of the wave green; fmt, `cargo check --workspace`, clippy of `vam-orchestrator` and `vam-e2e` clean; wall time not recorded |
 | 2026-12-31 | 6 | Phase 7 merged in: one `app_events`, the `owner` entry names people, `app_told` is emptied with a new owner (TA-R205), TA-R183 reworded |
 | 2026-12-31 | 6, 7 | TA-R183: the 16 characters are counted without whitespace. TA-R184, TA-R202: passing an app on deletes the values and hashes of the old owner's own presses. Unit tests added |
+| 2026-12-31 | 5 | W8: only the owner removes or loosens `:approvers` on a shared app, by a publish or a going back, checked again in the commit; the owner's card names the buttons. TA-R137 met, spec 5 verified. Scoreboard: the last delta scenario green; 46 of the 47 team-apps scenarios pass, `only-the-owner-manages-a-shared-app` is red at `then.1` since W6 (it still wants 404 for the versions with "change", which TA-R150 opened); its `then` waits for approval. No CI, no microVM |
 
 ### Found in W7 (phase 6)
 - A scenario that presses more than 10 times in a row has to wait: 30 a minute per person, 10 at once.

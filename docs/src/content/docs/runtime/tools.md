@@ -493,6 +493,8 @@ published version first: a fault (`app_not_found`, `button_not_found`, `input_in
 with no card and nothing run. A button that calls a connected tool is refused with `button_needs_tool`: the agent calls
 that tool itself. A button marked `:approvers` is for people only: reading the app shows the mark, and a press is
 refused with `approvers_only` before any card, also in the owner's private app.
+On a shared app, only the owner can publish, or go back to, a version in which such a button is no longer `:approvers`
+or is gone. The owner's card for that publish names the buttons that anyone who may press can then press.
 
 A press shows the person a card with "Allow once" and "Deny" when the button is not marked `askFirst: false`, when the
 check of whose words are in the chat does not come back clear, or when the agent's rule is `ask`. The card names the

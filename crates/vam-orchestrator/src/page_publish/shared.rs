@@ -80,6 +80,10 @@ pub(super) fn still(call: &Call<'_>) -> Result<(PageRow, app_call::MayPress), Pu
         return Err(typed(card::not_the_newest(store, &page, plan.base)));
     }
     let people = store.reach_of_app(&page.page_id).map_err(|_| unread())?;
+    // The app can have been passed on since the card (TA-R137).
+    if !plan.opens.is_empty() && ctx.owner != page.owner_user_id {
+        return Err(typed(card::only_the_owner(&plan.opens)));
+    }
     // Fewer people need no new card.
     if page.title != plan.app_title || people > plan.people {
         return Err(changed());

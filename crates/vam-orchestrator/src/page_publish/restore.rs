@@ -93,6 +93,36 @@ fn mixed(at: &GoingBack<'_>, page: &PageRow) -> Result<Files, Reply> {
     Ok(files)
 }
 
+/// The buttons that are for approvers in the newest version and would not be in the asked one,
+/// which brings its own. Only the owner may go back to such a version (TA-R137).
+pub(crate) fn opened(
+    store: &SqliteWorkflowStore,
+    layout: &Drive9Layout,
+    page: &PageRow,
+    asked: i64,
+) -> Result<Vec<String>, Reply> {
+    let read = |version| {
+        let row = store
+            .get_page_version(&page.page_id, version)
+            .map_err(|_| app_call::storage_unavailable())?
+            .ok_or_else(app_call::storage_unavailable)?;
+        app_call::off_the_runtime(|| {
+            app_call::read_pinned_manifest(layout, page, &row.manifest_hash)
+        })
+    };
+    let newest = read(page.current_version)?;
+    let marked = newest.approvers_only_buttons();
+    if marked.is_empty() {
+        return Ok(Vec::new());
+    }
+    let asked = read(asked)?;
+    Ok(marked
+        .into_iter()
+        .filter(|name| !asked.approvers_only(name))
+        .map(str::to_string)
+        .collect())
+}
+
 /// Makes the version and ends the call row with its answer. `still` says whether the person may
 /// still go back to it, and is asked at the turn, after each wait and before the store.
 pub(crate) async fn put(
@@ -121,6 +151,7 @@ pub(crate) async fn put(
     let fitted = fit(&at, &page, &target, files).await?;
     // The check and the look were waits too.
     let (page, _) = still()?;
+    let opens_buttons = !opened(store, layout, &page, at.version)?.is_empty();
     let space = page.space_id.clone();
     let count = fitted.version.asset_count as i64;
     let pinned = fitted.version.files;
@@ -166,11 +197,19 @@ pub(crate) async fn put(
             &version,
             &page.page_id,
             page.current_version,
+            opens_buttons,
             call_id,
             answer,
         )
         .map_err(|_| app_call::storage_unavailable())
-        .and_then(|out| out.ok_or_else(changed))
+        .and_then(|out| match out {
+            Some(out) => Ok(out),
+            // The words of the check that the commit failed, when one has some.
+            None => {
+                still()?;
+                Err(changed())
+            }
+        })
         .inspect_err(|_| unstore())?;
     if fitted.version.data.is_some() {
         let session = &target.session_id;

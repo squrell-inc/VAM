@@ -49,7 +49,7 @@ fn with_app(rule: PermissionDecision) -> (World, String) {
 }
 
 /// The tool, run for the call that the gate let through.
-async fn run(w: &World) -> Result<String, String> {
+pub(super) async fn run(w: &World) -> Result<String, String> {
     let args = to_args(&args("Harbour CRM"));
     crate::page_publish::run(&w.store, layout(), SESSION, RUN, "c1", &args, false)
         .await
@@ -60,7 +60,7 @@ async fn run(w: &World) -> Result<String, String> {
 }
 
 /// The card, its yes, and the gate that lets the call through.
-fn said_yes(w: &World) {
+pub(super) fn said_yes(w: &World) {
     allowed_once(w);
     assert_allowed(&publish(w, "c1", args("Harbour CRM")));
 }
@@ -225,6 +225,7 @@ fn the_version_and_the_folders_base_are_one_commit() {
     let shown = Shown {
         title: &page.title,
         people: w.store.reach_of_app(&crm).unwrap(),
+        opens_buttons: false,
     };
     let store = |made_from, folder: &str| {
         w.store
@@ -238,12 +239,25 @@ fn the_version_and_the_folders_base_are_one_commit() {
     assert_eq!(versions(&w), (1, 1));
     // Another title than the card showed, or more people.
     for (title, people) in [("Another", shown.people), ("Harbour CRM", Reach::People(0))] {
-        let other = Shown { title, people };
+        let other = Shown {
+            title,
+            people,
+            opens_buttons: false,
+        };
         let stored =
             w.store
                 .publish_to_shared_app(&version(1), &crm, &folder_space, FOLDER, &other);
         assert!(stored.unwrap().is_none());
     }
+    // A button that was for approvers would be open, and the publisher is not the owner.
+    let opens = Shown {
+        opens_buttons: true,
+        ..shown
+    };
+    let stored = w
+        .store
+        .publish_to_shared_app(&version(1), &crm, &folder_space, FOLDER, &opens);
+    assert!(stored.unwrap().is_none());
     assert_eq!(versions(&w), (1, 1));
     assert_eq!(store(1, FOLDER), Some(2));
     assert_eq!(versions(&w), (2, 2));

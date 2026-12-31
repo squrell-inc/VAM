@@ -1887,11 +1887,19 @@ async fn publish(
             let shown = Shown {
                 title: &plan.app_title,
                 people: plan.people,
+                opens_buttons: !plan.opens.is_empty(),
             };
             store
                 .publish_to_shared_app(&version, &plan.page_id, &ctx.space_id, folder, &shown)
                 .map_err(|_| recorded())
-                .and_then(|out| out.ok_or_else(|| typed(card::CHANGED)))
+                .and_then(|out| match out {
+                    Some(out) => Ok(out),
+                    // The words of the check that the commit failed, when one has some.
+                    None => {
+                        call.as_ref().map(shared::still).transpose()?;
+                        Err(typed(card::CHANGED))
+                    }
+                })
                 .inspect_err(|_| unstore())?
         }
         None => store
