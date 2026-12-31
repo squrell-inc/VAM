@@ -7,6 +7,7 @@
 //! scope that names another App or no App) is refused with a message the owner can read.
 
 use crate::engine::{CedarPolicyEngine, DEFAULT_CEDAR_SCHEMA};
+use crate::path_rules::FolderSearch;
 use crate::pdp::{
     DecisionOutcome, EvaluationContext, EvaluationRequest, PolicyDecisionPoint, PolicyMode,
 };
@@ -236,6 +237,13 @@ impl PolicyDecisionPoint for AppLimitedPdp {
             }
         }
         out
+    }
+    fn search_reaches_closed(&self, search: &FolderSearch) -> bool {
+        self.inner.search_reaches_closed(search)
+            || self
+                .gate
+                .engine
+                .closes_below(search, Some(&self.gate.app_id))
     }
     fn mode(&self) -> PolicyMode {
         self.inner.mode()

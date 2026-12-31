@@ -1609,7 +1609,14 @@ fn a_path_forbid_holds_for_every_spelling() {
             assert_eq!(last(&w).1, "path_limb", "{format} {folder}");
         }
         assert_runs(&send(&w, "write_file", write_of("apps/todo2/app.blocks")));
-        assert_runs(&send(&w, "glob", json!({ "path": "apps", "pattern": "*" })));
+        // The folder above holds what is forbidden, so it is not searched (BA-R150).
+        denial(&send(&w, "glob", json!({ "path": "apps", "pattern": "*" })));
+        assert_eq!(last(&w).1, "path_limb", "{format}");
+        assert_runs(&send(
+            &w,
+            "glob",
+            json!({ "path": "apps/todo2", "pattern": "*" }),
+        ));
     }
 }
 

@@ -10,6 +10,7 @@ use ed25519_dalek::SigningKey;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use vam_inference::SessionBudget;
+use vam_security::path_rules::FolderSearch;
 use vam_security::{
     mint_capability_token, ApprovalSigner, AuditLedger, CapabilityClaims, CedarPolicyEngine,
     DecisionOutcome, EvaluationContext, EvaluationRequest, InMemoryReplayStore,
@@ -32,6 +33,11 @@ const REMEMBER_ENTRYPOINT: &str = "hosted:vam.memory:remember";
 /// Why a `remember` call after flagged text is asked each time (MS-R8), shown on the card.
 const REMEMBER_LOCKED_REASON: &str =
     "a memory change after flagged web or tool text is confirmed each time";
+
+/// Why a search is refused when a rule keeps something below its folder from being read
+/// (BA-R152). It never names what is closed.
+const SEARCH_REACHES_CLOSED: &str = "a rule keeps part of this folder closed, so it is not \
+     searched as a whole: search a smaller folder";
 
 const TODO_FILE_CEDAR_PATH: &str = "/mnt/drive9/workspace/.vam/agent/todos.json";
 
@@ -671,6 +677,24 @@ fn resolve_fs_path_for_tool(tool_name: &str, args: &serde_json::Value) -> Result
     }
 }
 
+/// The folders that the machine may search for a `glob` or `grep` call, by their full address and
+/// without a trailing slash (BA-R154). The machine reads `path`, else `filepath`. One started
+/// before it read `filepath` takes the whole workspace then, so that is checked too, as it is
+/// when no folder is named.
+fn searched_folders(args: &serde_json::Value) -> Result<Vec<String>, String> {
+    let mut folders = Vec::new();
+    let raw = extract_raw_path_arg(args);
+    if let Some(raw) = &raw {
+        folders.push(normalize_cedar_path(raw)?.trim_end_matches('/').to_string());
+    }
+    let has_path = args.get("path").is_some_and(serde_json::Value::is_string);
+    let whole = raw.is_none() || !has_path;
+    if whole && folders.iter().all(|folder| folder != WORKSPACE_MOUNT) {
+        folders.push(WORKSPACE_MOUNT.to_string());
+    }
+    Ok(folders)
+}
+
 fn write_file_size_bytes(tool_name: &str, args: &serde_json::Value) -> Option<i64> {
     let serde_json::Value::Object(map) = args else {
         return None;
@@ -1242,7 +1266,10 @@ impl SessionSecurityContext {
         }
         let missing = outcome.nothing_permits();
         match outcome {
-            DecisionOutcome::Allow { .. } => Ok(false),
+            DecisionOutcome::Allow { .. } => {
+                self.refuse_search_of_closed(tool_name, args, old_app_call)?;
+                Ok(false)
+            }
             DecisionOutcome::Deny {
                 diagnostic_message, ..
             } => {
@@ -1251,6 +1278,7 @@ impl SessionSecurityContext {
                     if let Some(refused) = self.limited(&path_request) {
                         return Err(refused.diagnostic_message().to_string());
                     }
+                    self.refuse_search_of_closed(tool_name, args, old_app_call)?;
                     return Ok(true);
                 }
                 Err(diagnostic_message)
@@ -1259,6 +1287,37 @@ impl SessionSecurityContext {
                 diagnostic_message, ..
             } => Err(diagnostic_message),
         }
+    }
+
+    /// A search reads files that are never asked about one by one, so its folder must hold
+    /// nothing that a rule of the run keeps from being read (BA-R150). For an app call of an old
+    /// policy only a `forbid` closes a path.
+    fn refuse_search_of_closed(
+        &self,
+        tool_name: &str,
+        args: &serde_json::Value,
+        old_app_call: bool,
+    ) -> Result<(), String> {
+        if !matches!(tool_name, "glob" | "grep") {
+            return Ok(());
+        }
+        let principal = format!("Agent::\"{}\"", self.agent_urn);
+        for folder in searched_folders(args)? {
+            let short_folder = folder
+                .strip_prefix(WORKSPACE_MOUNT)
+                .map(|rest| rest.trim_start_matches('/'));
+            let search = FolderSearch {
+                principal: &principal,
+                tool: tool_name,
+                folder: &folder,
+                short_folder,
+                permits_count: !old_app_call,
+            };
+            if self.pdp.search_reaches_closed(&search) {
+                return Err(SEARCH_REACHES_CLOSED.to_string());
+            }
+        }
+        Ok(())
     }
 
     /// True when the call is journaled: a host-mediated outside call, or a code tool that
@@ -10306,6 +10365,392 @@ pub(crate) mod tests {
         for path in ["/mnt/drive9/skills", "/mnt/drive9/skills/"] {
             assert!(!runs(&w, "read_file", json!({ "path": path })), "{path}");
         }
+    }
+
+    /// The words of the refusal of a builtin call, `None` when it runs.
+    fn refusal(
+        (store, ctx): &(SqliteWorkflowStore, SessionSecurityContext),
+        tool: &str,
+        args: serde_json::Value,
+    ) -> Option<String> {
+        let mut call = request(tool, vam_spec::harness::json_to_struct(&args), "");
+        if let Some(digest) = &mut call.script_digest {
+            digest.hex_hash = vam_spec::validation::builtin_tool_digest(tool);
+        }
+        let answer = ctx.handle_tool_intent_request(store, call);
+        (answer.disposition != Disposition::Authorized as i32)
+            .then(|| answer.error.map(|e| e.message).unwrap_or_default())
+    }
+
+    const SEARCHES: [&str; 2] = ["glob", "grep"];
+
+    #[track_caller]
+    fn assert_closed(w: &(SqliteWorkflowStore, SessionSecurityContext), args: serde_json::Value) {
+        for tool in SEARCHES {
+            let words = refusal(w, tool, args.clone());
+            assert!(words.is_some(), "{tool} {args} runs");
+        }
+    }
+
+    #[track_caller]
+    fn assert_open(w: &(SqliteWorkflowStore, SessionSecurityContext), args: serde_json::Value) {
+        for tool in SEARCHES {
+            assert_eq!(refusal(w, tool, args.clone()), None, "{tool} {args}");
+        }
+    }
+
+    const WS: &str = "/mnt/drive9/workspace";
+
+    /// BA-R150: a folder that can hold, at any depth, what a rule keeps from being read is not
+    /// searched, however it and the rule are written.
+    #[test]
+    fn ba_r150_a_search_that_can_reach_a_closed_path_is_refused() {
+        for test in [
+            "context.path like \"/mnt/drive9/workspace/apps/secret/*\"",
+            "context.path == \"/mnt/drive9/workspace/apps/secret/key.txt\"",
+            "resource == Path::\"/mnt/drive9/workspace/apps/secret/key.txt\"",
+            "resource in [Path::\"/mnt/drive9/workspace/apps/secret/key.txt\"]",
+            "[\"/mnt/drive9/workspace/apps/secret/key.txt\"].contains(context.path)",
+        ] {
+            let w = forbidding(&forbid("ReadFile", test));
+            for args in [
+                json!({}),
+                json!({ "path": "." }),
+                json!({ "path": WS }),
+                json!({ "path": format!("{WS}/") }),
+                json!({ "path": "apps" }),
+                json!({ "path": "./apps//" }),
+                json!({ "path": "//mnt/drive9/./workspace/apps" }),
+                json!({ "filepath": "apps" }),
+            ] {
+                assert_closed(&w, args);
+            }
+            assert_open(&w, json!({ "path": "notes" }));
+            assert_open(&w, json!({ "path": "apps/todo" }));
+            assert_open(&w, json!({ "path": "apps/secret-not" }));
+            assert_open(&w, json!({ "path": "/mnt/drive9/skills" }));
+        }
+    }
+
+    /// BA-R150: wildcards anywhere in a rule's pattern.
+    #[test]
+    fn ba_r150_a_wildcard_in_the_middle_of_a_pattern() {
+        let w = forbidding(&forbid(
+            "ReadFile",
+            "context.path like \"/mnt/drive9/workspace/apps/*/keys/*\"",
+        ));
+        assert_closed(&w, json!({}));
+        assert_closed(&w, json!({ "path": "apps/a/b" }));
+        assert_open(&w, json!({ "path": "notes" }));
+        let w = forbidding(&forbid("ReadFile", "context.path like \"*.env\""));
+        assert_closed(&w, json!({ "path": "notes" }));
+        let w = forbidding(&forbid(
+            "ReadFile",
+            "context.path like \"/mnt/drive9/w*/apps/secret*\"",
+        ));
+        assert_closed(&w, json!({ "path": "apps" }));
+    }
+
+    /// BA-R150: every action that reaches reading, and the skills folder.
+    #[test]
+    fn ba_r150_every_rule_on_reading_counts() {
+        let secret = "context.path like \"/mnt/drive9/workspace/apps/secret/*\"";
+        for rule in [
+            format!("forbid (principal, action, resource) when {{ context has path && {secret} }};"),
+            format!(
+                "forbid (principal, action in [Action::\"ReadFile\"], resource) \
+                 when {{ context has path && {secret} }};"
+            ),
+            forbid("ExecuteTool", secret),
+            format!(
+                "forbid (principal, action == Action::\"ExecuteTool\", resource == Tool::\"read_file\") \
+                 when {{ context has path && {secret} }};"
+            ),
+            format!(
+                "forbid (principal, action == Action::\"ExecuteTool\", resource) \
+                 when {{ context has path && {secret} }} \
+                 unless {{ context has hitl_approved && context.hitl_approved }};"
+            ),
+        ] {
+            let w = forbidding(&rule);
+            assert_closed(&w, json!({ "path": "apps" }));
+            assert_open(&w, json!({ "path": "notes" }));
+        }
+        let w = forbidding(&forbid(
+            "ReadFile",
+            "context.path like \"/mnt/drive9/skills/db/keys/*\"",
+        ));
+        assert_closed(&w, json!({ "path": "/mnt/drive9/skills" }));
+        assert_closed(&w, json!({ "path": "/mnt/drive9/skills/db/" }));
+        assert_open(&w, json!({ "path": "/mnt/drive9/skills/other" }));
+        assert_open(&w, json!({}));
+        // A rule on writing alone says nothing of a search.
+        let w = forbidding(&forbid("WriteFile", secret));
+        assert_open(&w, json!({}));
+    }
+
+    /// BA-R150: a permit that leaves a part of a folder out keeps it closed too.
+    #[test]
+    fn ba_r150_a_permit_that_leaves_a_part_out() {
+        let (store, ctx) = forbidding("");
+        let resolved =
+            resolve_session_policy(&store, pm::SESSION, Some(pm::AGENT)).expect("resolve");
+        let narrowed = resolved.cedar.replacen(
+            "context.path like \"/mnt/drive9/workspace/*\"",
+            "(context.path like \"/mnt/drive9/workspace/*\" && \
+             !(context.path like \"/mnt/drive9/workspace/apps/secret/*\"))",
+            1,
+        );
+        assert_ne!(narrowed, resolved.cedar);
+        let ctx = SessionSecurityContext::new(
+            pm::SESSION.to_string(),
+            pm::AGENT.to_string(),
+            &narrowed,
+            PolicyMode::Enforce,
+            1,
+            ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]),
+            None,
+            ctx.budget.clone(),
+        )
+        .expect("context")
+        .with_policy_mode(resolved.mode);
+        let w = (store, ctx);
+        assert!(refusal(&w, "read_file", json!({ "path": "apps/secret/a" })).is_some());
+        assert_closed(&w, json!({ "path": "apps" }));
+        assert_open(&w, json!({ "path": "notes" }));
+    }
+
+    /// BA-R150: a shared App's limit is a rule set of the run.
+    #[test]
+    fn ba_r150_an_app_limit_counts() {
+        const APP: &str = "app_aaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let (store, ctx) = forbidding("");
+        let limit = format!(
+            "forbid (principal in App::\"{APP}\", action == Action::\"ReadFile\", resource) \
+             when {{ context has path && context.path like \"{WS}/apps/secret/*\" }};"
+        );
+        let gate = vam_security::app_limit::AppLimitGate::new(APP, &limit).expect("limit");
+        let w = (store, ctx.with_app_limit(Arc::new(gate)));
+        assert_closed(&w, json!({ "path": "apps" }));
+        assert_open(&w, json!({ "path": "notes" }));
+    }
+
+    /// BA-R151: a rule whose paths can't be compared with a folder covers it.
+    #[test]
+    fn ba_r151_a_rule_that_cannot_be_compared_covers_the_folder() {
+        for rule in [
+            forbid("ReadFile", "[context.path].containsAny([\"x\"])"),
+            forbid(
+                "ReadFile",
+                "(if context.path like \"*/a\" then context.path else \"b\") == \"c\"",
+            ),
+        ] {
+            let w = forbidding(&rule);
+            assert_closed(&w, json!({ "path": "notes" }));
+        }
+    }
+
+    /// BA-R152: the refusal says what to do and never names the closed folder.
+    #[test]
+    fn ba_r152_the_refusal_names_no_closed_folder() {
+        let w = forbidding(&forbid(
+            "ReadFile",
+            "context.path like \"/mnt/drive9/workspace/apps/hidden-name/*\"",
+        ));
+        for tool in SEARCHES {
+            let words = refusal(&w, tool, json!({})).expect("refused");
+            assert_eq!(
+                words,
+                "a rule keeps part of this folder closed, so it is not searched as a whole: \
+                 search a smaller folder",
+            );
+        }
+    }
+
+    /// BA-R153: with no rule that forbids reading, a search works as before.
+    #[test]
+    fn ba_r153_with_no_such_rule_a_search_runs() {
+        let w = forbidding("");
+        for args in [
+            json!({}),
+            json!({ "path": "." }),
+            json!({ "path": WS }),
+            json!({ "path": "apps/todo" }),
+            json!({ "path": "/mnt/drive9/skills" }),
+            json!({ "filepath": "notes" }),
+        ] {
+            assert_open(&w, args);
+        }
+    }
+
+    /// BA-R154: the folder checked is the one the machine searches.
+    #[test]
+    fn ba_r154_the_checked_folder_is_the_searched_one() {
+        let w = forbidding(&forbid(
+            "ReadFile",
+            "context.path like \"/mnt/drive9/workspace/apps/secret/*\"",
+        ));
+        // `path` wins over `filepath`, as on the machine.
+        assert_open(&w, json!({ "path": "notes", "filepath": "apps" }));
+        assert_closed(&w, json!({ "path": "apps", "filepath": "notes" }));
+        assert_closed(&w, json!({ "path": 3, "filepath": "apps" }));
+        // A machine started before `filepath` was read searches the whole workspace for it, so
+        // `filepath` alone never opens a search.
+        assert_closed(&w, json!({ "filepath": "notes" }));
+        // An empty `path` names no folder, so the whole workspace is checked.
+        assert_closed(&w, json!({ "path": "" }));
+        assert_closed(&w, json!({ "path": "", "filepath": "notes" }));
+    }
+
+    /// BA-R102: a `forbid` written with a short path still holds for the file tools.
+    #[test]
+    fn ba_r102_a_forbid_written_with_a_short_path_holds() {
+        for action in ["ExecuteTool", "ReadFile"] {
+            let w = forbidding(&forbid(action, "context.path like \"apps/*\""));
+            for path in [
+                "apps/a.txt",
+                "./apps//a.txt",
+                "/mnt/drive9/workspace/apps/a.txt",
+            ] {
+                for tool in ["read_file", "view_page", "glob", "grep"] {
+                    assert!(
+                        refusal(&w, tool, json!({ "path": path })).is_some(),
+                        "{action} {tool} {path}"
+                    );
+                }
+            }
+            assert_eq!(refusal(&w, "read_file", json!({ "path": "notes/a" })), None);
+            assert_closed(&w, json!({}));
+            assert_closed(&w, json!({ "path": "apps" }));
+            assert_open(&w, json!({ "path": "notes" }));
+        }
+        for tool in ["write_file", "edit_file", "delete_file"] {
+            let w = forbidding(&forbid("ExecuteTool", "context.path == \"apps/a.txt\""));
+            let args = json!({ "path": format!("{WS}/apps/a.txt"), "content": "x",
+                "old_string": "x", "new_string": "y" });
+            assert!(refusal(&w, tool, args).is_some(), "{tool}");
+        }
+        // A rule that names only full addresses is not asked about the short form.
+        let w = forbidding(
+            "forbid (principal, action == Action::\"ExecuteTool\", resource) \
+             when { context has path } \
+             unless { context.path like \"/mnt/drive9/workspace/public/*\" };",
+        );
+        assert_eq!(
+            refusal(&w, "read_file", json!({ "path": "public/a" })),
+            None
+        );
+    }
+
+    /// A session whose only rules are `policy` and the path limb, as an old policy is written.
+    fn only(policy: &str) -> (SqliteWorkflowStore, SessionSecurityContext) {
+        let (store, ctx) = forbidding("");
+        let ctx = SessionSecurityContext::new(
+            pm::SESSION.to_string(),
+            pm::AGENT.to_string(),
+            &format!("{PERMISSIONS_PATH_LIMB_POLICY}\n{policy}"),
+            PolicyMode::Enforce,
+            1,
+            ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]),
+            None,
+            ctx.budget.clone(),
+        )
+        .expect("context");
+        (store, ctx)
+    }
+
+    /// BA-R102: a rule on a tool that names short paths means what it did when a call sent them,
+    /// and says the same of every spelling.
+    #[test]
+    fn ba_r102_short_path_rules_on_a_tool_keep_their_meaning() {
+        let spellings = |file: &str| {
+            [
+                file.to_string(),
+                format!("./{file}"),
+                format!(".//{file}"),
+                format!("{WS}/{file}"),
+                format!("//mnt/drive9/./workspace//{file}"),
+            ]
+        };
+        let tool = |effect: &str, clauses: &str| {
+            format!("{effect} (principal, action == Action::\"ExecuteTool\", resource) {clauses};")
+        };
+        let every = "permit (principal, action == Action::\"ExecuteTool\", resource);";
+        for (policy, runs_on, refused_on) in [
+            (
+                tool(
+                    "permit",
+                    "when { context has path } unless { context.path like \"secret/*\" }",
+                ),
+                "notes/k",
+                "secret/k",
+            ),
+            (
+                tool(
+                    "permit",
+                    "when { context has path && context.path like \"apps/*\" }",
+                ),
+                "apps/a",
+                "notes/a",
+            ),
+            (
+                format!(
+                    "{every} {}",
+                    tool(
+                        "forbid",
+                        "when { context has path } unless { context.path like \"apps/*\" }",
+                    )
+                ),
+                "apps/a",
+                "notes/a",
+            ),
+            (
+                format!(
+                    "{every} {}",
+                    tool(
+                        "forbid",
+                        "when { context has path && context.path like \"./secret/*\" }",
+                    )
+                ),
+                "notes/k",
+                "secret/k",
+            ),
+        ] {
+            let w = only(&policy);
+            for path in spellings(runs_on) {
+                assert!(
+                    runs(&w, "read_file", json!({ "path": path })),
+                    "{policy} {path}"
+                );
+            }
+            for path in spellings(refused_on) {
+                assert!(
+                    !runs(&w, "read_file", json!({ "path": path })),
+                    "{policy} {path}"
+                );
+            }
+        }
+        // And a search of the folder that such a `forbid` leaves open runs.
+        let w = only(&format!(
+            "{every} {}",
+            tool(
+                "forbid",
+                "when { context has path } unless { context.path like \"apps/*\" }",
+            )
+        ));
+        assert_open(&w, json!({ "path": "apps/todo/" }));
+        assert_closed(&w, json!({ "path": "notes/" }));
+        // A permit that leaves a folder out closes the workspace to a search.
+        let w = only(&format!(
+            "{} {}",
+            tool(
+                "permit",
+                "when { context has path } unless { context.path like \"secret/*\" }",
+            ),
+            "permit (principal, action == Action::\"ExecuteTool\", resource == Tool::\"grep\");"
+        ));
+        assert_closed(&w, json!({ "path": "." }));
+        assert_open(&w, json!({ "path": "notes" }));
     }
 
     /// A call the policy allows.

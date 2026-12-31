@@ -1,3 +1,4 @@
+use crate::path_rules::FolderSearch;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
@@ -317,6 +318,11 @@ pub trait PolicyDecisionPoint: Send + Sync {
     /// Apps evaluates as usual.
     fn evaluate_in_app(&self, req: &EvaluationRequest, _app_id: &str) -> DecisionOutcome {
         self.evaluate(req)
+    }
+    /// Whether a search of the folder can reach something that a rule keeps from being read
+    /// (BA-R150). A point that can't compare its rules with a folder says yes (BA-R151).
+    fn search_reaches_closed(&self, _search: &FolderSearch) -> bool {
+        true
     }
     fn mode(&self) -> PolicyMode;
     fn generation(&self) -> u64;

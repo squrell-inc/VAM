@@ -1325,6 +1325,9 @@ fn grep_search(args: &Struct) -> Result<String, String> {
         Regex::new(&pattern_str).map_err(|e| format!("invalid regex '{}': {}", pattern_str, e))?;
 
     let path = path_arg(args).map(|p| tool_path(&p)).transpose()?;
+    if let Some(path) = &path {
+        no_link_in_apps(path)?;
+    }
     let root_canonical = search_root(path.as_deref())?;
 
     let mut results: Vec<String> = Vec::new();
@@ -1334,7 +1337,9 @@ fn grep_search(args: &Struct) -> Result<String, String> {
         .filter_map(|e| e.ok())
     {
         let path = entry.path();
-        if path == root_canonical || path.is_dir() {
+        // No file is read through a link: what was judged is the folder, and a link may lead
+        // into a closed one or out of the workspace.
+        if path == root_canonical || entry.file_type().is_symlink() || path.is_dir() {
             continue;
         }
         if is_skills_mount_path(path) && !path.starts_with(&root_canonical) {
@@ -1691,6 +1696,42 @@ mod tests {
                 }
             }
             assert_eq!(tree(&ws), before, "{link}");
+        }
+    }
+
+    /// A search judged on its folder reads no file through a link, which may lead into a closed
+    /// folder or out of the workspace.
+    #[test]
+    fn grep_reads_no_file_through_a_link() {
+        use std::os::unix::fs::symlink;
+        let _guard = test_guard();
+        let (dir, ws) = setup_workspace();
+        app_and_outside(&ws);
+        fs::create_dir_all(ws.join("notes")).unwrap();
+        fs::write(ws.join("notes/own.txt"), "one of mine").unwrap();
+        fs::write(dir.path().join("outside.txt"), "one outside").unwrap();
+        symlink("../real/actions.sql", ws.join("notes/closed")).unwrap();
+        symlink("../../outside.txt", ws.join("notes/outside")).unwrap();
+        for path in ["notes", "/mnt/drive9/workspace/notes"] {
+            assert_eq!(
+                call("grep", &[("pattern", "one"), ("path", path)]),
+                Ok("own.txt:1:one of mine".to_string()),
+                "{path}"
+            );
+        }
+        let all = call("grep", &[("pattern", "one")]).unwrap();
+        assert!(
+            !all.contains("notes/closed") && !all.contains("outside"),
+            "{all}"
+        );
+        // In `apps/`, a folder reached through a link is refused, as `glob` refuses it.
+        symlink("../../real", ws.join("apps/todo/dir")).unwrap();
+        for tool in ["glob", "grep"] {
+            assert_eq!(
+                call(tool, &[("pattern", "[o]ne"), ("path", "apps/todo/dir")]),
+                Err("apps/todo/dir is a link. Use the real path".to_string()),
+                "{tool}"
+            );
         }
     }
 

@@ -89,7 +89,16 @@ and per outbound host, and enforces that decision. The guest cannot change them.
   `/mnt/drive9/workspace/apps/x`, so a rule on a file tool names the full address. The workspace and the skills
   folder themselves end in a slash. `page_publish` is judged by the short path it reads (`apps/x`), and another
   tool's `path` stays as sent. A slash given at the end is kept for `glob` and `grep` only. So a `forbid` on a
-  folder's contents, such as `*/private/*`, also refuses `glob` and `grep` of that folder.
+  folder's contents, such as `*/private/*`, also refuses `glob` and `grep` of that folder. On the check on the
+  tool, a rule that names only short paths (`apps/*`, with or without `./` in front) is judged on the short form
+  alone. One that names both forms is judged on both: a `forbid` refuses if either matches, a `permit` must hold on
+  each. On the check on the file, a `forbid` with a short path refuses on either form.
+* **A search keeps to the path rules.** `glob` and `grep` are refused when their folder can hold, at any depth,
+  something that a rule keeps from being read: a `forbid` on `ReadFile`, a path `forbid` on `read_file` or on the
+  search itself, or a `permit` on `ReadFile`, or one that names paths on `read_file` or the search, that leaves a
+  part of the folder out. Every rule set of the run counts,
+  a shared App's limit included, and a rule that can't be compared with a folder counts. The refusal does not name
+  what is closed; search a smaller folder. The default rules forbid no reading.
 * [`read_threads`](/runtime/tools/#earlier-threads), which reads the person's own earlier threads, is kept without a
   card under `default: deny`, `default: ask` and an old-format policy. To turn it off, add a rule
   `{ target: "builtin:read_threads", decision: deny }` to the agent (`ask` shows the approval card instead); an
