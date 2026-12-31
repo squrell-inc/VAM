@@ -631,3 +631,263 @@ fn many_long_refusals_and_change_files_still_fit() {
     let notes = answer["notes"].to_string();
     assert!(notes.contains("first 5 change files"), "{notes}");
 }
+
+/// FA-R394: an app with two screens, where `person` takes a record.
+fn with_screens(app: &Small, marks: &[(&str, &str)]) {
+    let marks: String = marks
+        .iter()
+        .map(|(key, answer)| format!("# ANSWER {key} {answer}##\n"))
+        .collect();
+    let entry = format!("root = Page(\"Club\", [menu, screen])\nmenu = Nav([people])\n{marks}");
+    app.app.write("app.blocks", entry);
+    std::fs::create_dir_all(app.app.folder.join("screens")).unwrap();
+    app.app.write(
+        "screens/people.blocks",
+        "route people(q: text = \"\") \"People\"\n\
+         screen = Column([Table(data.people, [Col(\"Name\", item.name)], \
+         actions: [Go(\"Open\", person, id: item.id)])])\n",
+    );
+    app.app.write(
+        "screens/person.blocks",
+        "route person(id: integer) \"Person\"\n\
+         screen = Column([Heading(data.person.name), \
+         Button(\"Delete\", \"add\", values: {id: data.person.id})])\n",
+    );
+    app.app.write(
+        "queries.sql",
+        "-- name: people :many\nselect id, title as name from todo where title like :q;\n\
+         -- name: person :one\nselect id, title as name from todo where id = :id;\n",
+    );
+    app.app.write(
+        "actions.sql",
+        "-- name: add (id: integer) :free \"Done\"\ndelete from todo where id = :id;\n\
+         -- name: refuse (id: integer) :free \"Done\"\ndelete from todo where id = :id;\n",
+    );
+    give_to_agent(&app.app.workspace);
+}
+
+const COLUMNS: &str = r#"{"ok":true,"core":{"columns":{"people":[{"name":"id","type":"INTEGER"},{"name":"name","type":"TEXT"}],"person":[{"name":"id","type":"INTEGER"},{"name":"name","type":"TEXT"}]}}}"#;
+
+#[tokio::test]
+async fn a_press_from_a_place_says_where_it_led() {
+    let Some(mut app) = Small::new() else { return };
+    // The drawn screen can send `add` and nothing else.
+    app.app = app
+        .app
+        .with_reader("cat >/dev/null; echo '{\"shown\":{\"actions\":[\"add\"]}}'");
+    let person =
+        |id: u32| json!({"screen": "person", "values": {"id": id}, "menu": null, "back": false});
+    // `app.go` to another record.
+    let went = json!({"ok": true, "result": {"message": "Added"}, "state": {"other": 1},
+        "core": {"at": person(7), "went": true}});
+    let gone = json!({"ok": true, "result": {"message": "Deleted"}, "core": {"gone": true}});
+    let looked = json!({"ok": true, "state": {"person": {"id": 1, "name": "Ada"}}});
+    with_screens(
+        &app,
+        &[
+            ("check", COLUMNS),
+            ("prepare", START),
+            ("look", &looked.to_string()),
+            ("press:add", &went.to_string()),
+            ("press:refuse", &gone.to_string()),
+        ],
+    );
+    let at = |id: u32| json!({"screen": "person", "values": {"id": id}});
+    let args = json!({"path": "apps/todo/app.blocks", "presses": [
+        {"button": "add", "values": {"id": 1}, "at": at(1)},
+        {"button": "refuse", "values": {"id": 2}, "at": at(2)},
+        {"at": {"screen": "people", "values": {"q": "Ad"}}},
+        {"button": "add", "values": {"id": 1}, "at": {"screen": "nobody"}},
+        {"at": {"screen": "person", "values": {"id": "one"}}},
+    ]});
+    let setting = app.setting(Some(app.core.clone()), None);
+    let answer = app.run(args, &setting).await.unwrap();
+    let presses = &answer["presses"];
+    assert_eq!(presses[0]["at"], at(7), "{answer}");
+    assert_eq!(presses[0].get("note"), None);
+    assert_eq!(presses[1]["gone"], true);
+    assert_eq!(presses[1].get("at"), None);
+    assert_eq!(presses[1]["note"], "the button is not on that screen");
+    assert_eq!(
+        presses[2],
+        json!({"result": "worked", "at": {"screen": "people", "values": {"q": "Ad"}}})
+    );
+    assert_eq!(presses[3]["field"], "at.screen");
+    assert_eq!(presses[4]["field"], "at.values.id");
+    assert_eq!(answer["state"]["person"]["name"], "Ada");
+}
+
+#[tokio::test]
+async fn an_app_without_screens_takes_no_place() {
+    let Some(app) = Small::new() else { return };
+    let args = json!({"path": "apps/todo/app.blocks", "presses": [{"at": {"screen": "people"}}]});
+    let setting = app.setting(Some(app.core.clone()), None);
+    let answer = app.run(args, &setting).await.unwrap();
+    assert_eq!(answer["presses"][0]["field"], "at");
+    let args = json!({"path": "apps/todo/app.blocks", "presses": [{"values": {}}]});
+    let error = app.run(args, &setting).await.unwrap_err();
+    assert!(error.contains("must name a button"), "{error}");
+}
+
+/// An app with a screen for each of `names`, the first one first, and a `vam-doc` stand-in that
+/// answers by the screen it draws.
+fn walked(app: &mut Small, names: &[String], drawn: &[(&str, Value)], first: Value) {
+    let first_name = &names[0];
+    let entry = format!("root = Page(\"Club\", [menu, screen])\nmenu = Nav([{first_name}])\n");
+    std::fs::create_dir_all(app.app.folder.join("screens")).unwrap();
+    for name in names {
+        app.app.write(
+            &format!("screens/{name}.blocks"),
+            format!("route {name}() \"S\"\nscreen = Column([Heading(\"S\")])\n"),
+        );
+    }
+    let look = json!({"ok": true, "state": {"rows": []}});
+    let marks =
+        format!("# ANSWER check {CHECK}##\n# ANSWER prepare {START}##\n# ANSWER look {look}##\n");
+    app.app.write("app.blocks", format!("{entry}{marks}"));
+    give_to_agent(&app.app.workspace);
+    let case = |pattern: &str, answer: &Value| format!("{pattern}) echo '{answer}';;\n");
+    let cases: String = drawn
+        .iter()
+        .map(|(name, answer)| case(&format!("*'\"screen\":\"{name}\",\"values\"'*"), answer))
+        .collect();
+    let script = format!("case \"$(cat)\" in\n{cases}{}esac", case("*", &first));
+    app.app = std::mem::replace(&mut app.app, App::new()).with_reader(&script);
+}
+
+/// A drawn screen with a move to each of `to`, and who leads where.
+fn drawn(to: &[&str], links: Value) -> Value {
+    let moves: Vec<Value> = to.iter().map(|screen| json!({"screen": screen})).collect();
+    json!({"shown": {"actions": [], "moves": moves, "links": links}})
+}
+
+fn names(names: &[&str]) -> Vec<String> {
+    names.iter().map(|n| n.to_string()).collect()
+}
+
+async fn walk(app: &Small) -> Value {
+    let args = json!({"path": "apps/todo/app.blocks"});
+    let setting = app.setting(Some(app.core.clone()), None);
+    app.run(args, &setting).await.unwrap()
+}
+
+/// FA-R392, FA-R393: a circle ends, and a screen that shows no move and one that nothing leads
+/// to are said as that.
+#[tokio::test]
+async fn a_walk_ends_a_circle_and_says_why_a_screen_was_not_reached() {
+    let Some(mut app) = Small::new() else { return };
+    let links = json!({"b": ["a"], "a": ["c"], "c": ["b"], "d": ["c"]});
+    walked(
+        &mut app,
+        &names(&["a", "b", "c", "d", "e"]),
+        &[
+            ("b", drawn(&["c"], json!({}))),
+            ("c", drawn(&["a", "b"], json!({}))),
+        ],
+        drawn(&["b"], links),
+    );
+    let answer = walk(&app).await;
+    assert_eq!(
+        answer["screens"],
+        json!({"a": "ok", "b": "ok", "c": "ok",
+            "d": "notReached: only c links to it, and c has no rows in this data",
+            "e": "notReached: no menu entry, Go or form leads to it"}),
+        "{answer}"
+    );
+}
+
+/// A search is said as the only way only without a link, and its note goes once `at` tried it.
+#[tokio::test]
+async fn a_search_is_named_only_while_it_is_the_only_way_and_untried() {
+    let Some(mut app) = Small::new() else { return };
+    let search = |links: Value| {
+        let moves = json!([{"screen": "b", "fields": true}, {"screen": "c"}]);
+        json!({"shown": {"actions": [], "moves": moves, "links": links}})
+    };
+    let c = [("c", drawn(&[], json!({})))];
+    let abc = names(&["a", "b", "c"]);
+    walked(&mut app, &abc, &c, search(json!({"b": ["a", "c"]})));
+    let answer = walk(&app).await;
+    assert_eq!(
+        answer["screens"]["b"], "notReached: only c links to it, and c has no rows in this data",
+        "{answer}"
+    );
+
+    walked(&mut app, &abc, &c, search(json!({"b": ["a"]})));
+    let answer = walk(&app).await;
+    assert_eq!(
+        answer["screens"]["b"], "notReached: only a search form leads to it",
+        "{answer}"
+    );
+    assert!(answer["notes"].to_string().contains("a search"), "{answer}");
+
+    let args = json!({"path": "apps/todo/app.blocks", "presses": [{"at": {"screen": "b"}}]});
+    let setting = app.setting(Some(app.core.clone()), None);
+    let answer = app.run(args, &setting).await.unwrap();
+    assert!(
+        !answer["notes"].to_string().contains("a search"),
+        "{answer}"
+    );
+}
+
+/// FA-R393: a screen that fails stops nothing.
+#[tokio::test]
+async fn a_screen_that_fails_does_not_stop_the_walk() {
+    let Some(mut app) = Small::new() else { return };
+    let fault = json!({"fault": "screens/b.blocks, line 2: no such name"});
+    walked(
+        &mut app,
+        &names(&["a", "b", "c"]),
+        &[("b", fault), ("c", drawn(&[], json!({})))],
+        drawn(&["b", "c"], json!({})),
+    );
+    let answer = walk(&app).await;
+    let screens = &answer["screens"];
+    assert_eq!(
+        screens["b"],
+        "failed: screens/b.blocks, line 2: no such name"
+    );
+    assert_eq!(screens["c"], "ok", "{answer}");
+}
+
+/// Question 3 of the plan: with a fault on the first screen's drawing, the named screens failed.
+#[tokio::test]
+async fn faults_of_the_files_are_said_for_the_screens_they_name() {
+    let Some(mut app) = Small::new() else { return };
+    let fault = json!({"fault": "screens/b.blocks, line 2: no such name"});
+    walked(&mut app, &names(&["a", "b"]), &[], fault);
+    let answer = walk(&app).await;
+    assert_eq!(
+        answer["screens"],
+        json!({"a": "notReached: mend the faults first",
+            "b": "failed: screens/b.blocks, line 2: no such name"}),
+        "{answer}"
+    );
+}
+
+/// FA-R395: 40 screens fit the answer, and the walk's own time ends it with the rest named.
+#[tokio::test]
+async fn forty_screens_and_the_walks_time_limit() {
+    let Some(mut app) = Small::new() else { return };
+    let all: Vec<String> = (0..40).map(|i| format!("s{i}")).collect();
+    let to: Vec<&str> = all[1..].iter().map(String::as_str).collect();
+    // Every screen but the first draws the same.
+    let rest: Vec<(&str, Value)> = to
+        .iter()
+        .map(|name| (*name, drawn(&[], json!({}))))
+        .collect();
+    walked(&mut app, &all, &rest, drawn(&to, json!({})));
+    let answer = walk(&app).await;
+    let screens = answer["screens"].as_object().unwrap();
+    assert_eq!(screens.len(), 40);
+    assert!(screens.values().all(|said| said == "ok"), "{answer}");
+
+    app.app.limits.walk = Duration::ZERO;
+    let answer = walk(&app).await;
+    assert_eq!(answer["screens"]["s0"], "ok");
+    assert_eq!(
+        answer["screens"]["s39"],
+        "notReached: the walk stopped at its limit of 80 openings or 20 s",
+        "{answer}"
+    );
+}

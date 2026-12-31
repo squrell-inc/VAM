@@ -100,6 +100,39 @@ pub(super) fn page_faults(
     Ok(checked)
 }
 
+/// For each screen, which screens have a move that leads to it, also through an own block that
+/// they use; `app.blocks` for the frame (full-apps FA-R393).
+pub(super) fn links(files: &Files, app: &App) -> BTreeMap<String, BTreeSet<String>> {
+    let mut links: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let pages = app
+        .screens
+        .iter()
+        .map(|s| (s.name.as_str(), s.file.as_str()));
+    for (from, file) in pages.chain([(SCREEN, SCREEN)]) {
+        let source = files.get(file).map(String::as_str).unwrap_or_default();
+        let mut targets = screen_targets(source);
+        for block in &app.blocks {
+            if !source.contains(&format!("{}(", block.name)) {
+                continue;
+            }
+            match &block.body {
+                Body::Blocks(body) => targets_of(body, &mut targets),
+                Body::Html(text) => {
+                    targets.extend(app.screens.iter().map(|s| s.name.clone()).filter(|name| {
+                        ['"', '\'']
+                            .iter()
+                            .any(|q| text.contains(&format!("go_{name}{q}")))
+                    }));
+                }
+            }
+        }
+        for target in targets.into_iter().filter(|target| target != from) {
+            links.entry(target).or_default().insert(from.to_string());
+        }
+    }
+    links
+}
+
 /// Whether this issue is not said yet.
 fn new(said: &mut HashSet<(Option<String>, u32, String)>, issue: &Issue) -> bool {
     said.insert((issue.file.clone(), issue.line, issue.message.clone()))

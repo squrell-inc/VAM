@@ -172,7 +172,10 @@ fn a_query_goes_with_an_app_and_nothing_else() {
     );
     assert_eq!(
         parse(&to_args(&json!({ "app": CASH, "query": null }))),
-        Ok(Request::Read { app: CASH.into() })
+        Ok(Request::Read {
+            app: CASH.into(),
+            at: None
+        })
     );
 }
 
@@ -683,9 +686,9 @@ fn the_tables_give_way_when_the_answer_gets_too_big() {
     let mut app = cash(&w);
     let data = json!({ "a": "x".repeat(answer::MAX_DATA_BYTES - 8) });
     app.manifest = crate::app_manifest::validate(&with_data(Value::Null)).unwrap();
-    let whole = answer::read(&app, data.clone(), Some(Ok(some_tables(20, 0))));
+    let whole = answer::read(&app, data.clone(), Some(Ok(some_tables(20, 0))), None);
     assert!(!whole.ours.contains("not listed"), "{}", whole.ours);
-    let cut = answer::read(&app, data, Some(Ok(some_tables(400, 3))));
+    let cut = answer::read(&app, data, Some(Ok(some_tables(400, 3))), None);
     assert!(cut.ours.len() + cut.app.len() <= answer::MAX_ANSWER_BYTES);
     let left = cut.app.matches(r#""name":"t"#).count();
     assert!((1..400).contains(&left), "{left}");

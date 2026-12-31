@@ -54,6 +54,7 @@ fn request(screen: &str, data: Option<Value>) -> AppPageRequest {
         app: Some(SmallPage {
             files,
             tried: Vec::new(),
+            at: None,
         }),
     }
 }
@@ -75,12 +76,18 @@ fn data(rows: usize, url: &str) -> Value {
 
 #[test]
 fn a_good_page_is_drawn_empty_and_with_rows() {
-    assert_eq!(draw(&request(SCREEN, None)), AppPageExport::Ok);
+    assert!(matches!(
+        draw(&request(SCREEN, None)),
+        AppPageExport::Shown { .. }
+    ));
     let full = request(SCREEN, Some(data(2, "https://vam.dev")));
-    assert_eq!(draw(&full), AppPageExport::Ok);
+    assert!(matches!(draw(&full), AppPageExport::Shown { .. }));
     let mut cut = data(201, "https://vam.dev");
     cut["_more"] = json!(["items"]);
-    assert_eq!(draw(&request(SCREEN, Some(cut))), AppPageExport::Ok);
+    assert!(matches!(
+        draw(&request(SCREEN, Some(cut))),
+        AppPageExport::Shown { .. }
+    ));
 }
 
 #[test]
@@ -115,4 +122,14 @@ fn a_request_without_app_reads_as_before() {
     }))
     .unwrap();
     assert!(old.app.is_none());
+}
+
+#[test]
+fn the_buttons_of_the_drawn_screen_are_given() {
+    let AppPageExport::Shown { actions, .. } =
+        draw(&request(SCREEN, Some(data(1, "https://vam.dev"))))
+    else {
+        panic!("not drawn");
+    };
+    assert!(actions.iter().any(|name| name == "remove"), "{actions:?}");
 }

@@ -26,7 +26,7 @@ use vam_spec::app_core::{code, CoreAsk, CoreError, Needs};
 use vam_spec::app_files::Files;
 use vam_spec::app_place::{self, At};
 use vam_spec::small_app::{is_small_app, page_data};
-use vam_storage::Cause;
+use vam_storage::{Cause, Drive9Layout};
 
 use crate::api::rate_limit::PerUserLimiter;
 use crate::app_call::{
@@ -36,6 +36,7 @@ use crate::app_call::{
 };
 use crate::app_call_page::{node_theme, with_page, DRAW_BUDGET};
 use crate::app_data::{CheckpointOutcome, Permit};
+use crate::app_manifest::AppManifest;
 use crate::app_queue::{queues, Busy, HEAD_WAIT};
 use crate::data_sets::saving::Why;
 use crate::manager::SessionManager;
@@ -324,21 +325,18 @@ async fn in_the_turn(job: &OpenJob) -> Result<Seen, NotSeen> {
     store
         .app_use
         .opened(&target.session_id, crate::spaces::now());
-    data_in_the_session(store, &layout, &page, &manifest, &target.session_id)?;
-    let has_data = has_data(store, &layout, &page)?;
-    // The files of the published version, never those of the workspace (FA-R40).
-    let files =
-        off_the_runtime(|| small_app::pinned_files(&layout, &page.space_id, &manifest_hash))
-            .map_err(|why| {
-                tracing::warn!(page = %page.page_id, why, "the published files were not read");
-                app_call::storage_unavailable()
-            })?;
-    // Nothing is saved after a look (FA-R41), also not by what an earlier request left open in a
-    // run's machine.
-    store.app_data.take_back(&target.session_id);
     // What was not sent is left to the core, which takes the first screen then.
     let sent = job.at.as_ref().and(place.at.clone());
-    let looked = look(store, &page, &target, files, has_data, sent).await;
+    let looked = look_in(
+        store,
+        &layout,
+        &page,
+        &manifest,
+        &manifest_hash,
+        &target,
+        sent,
+    )
+    .await;
     store
         .app_use
         .opened(&target.session_id, crate::spaces::now());
@@ -355,6 +353,33 @@ async fn in_the_turn(job: &OpenJob) -> Result<Seen, NotSeen> {
         cold_start: target.cold_start,
         place,
     })
+}
+
+/// The look of an open, once there is a machine: the data of the place `sent`, and the place
+/// that the core says it is of, which the caller has to check with [`believed`]. The machine
+/// holds the app's data, and the files are those of the version stored as `manifest_hash`. The
+/// caller holds the Space's turn. An agent's `use_app` calls it too, on its run's own machine.
+pub(crate) async fn look_in(
+    store: &SqliteWorkflowStore,
+    layout: &Drive9Layout,
+    page: &PageRow,
+    manifest: &AppManifest,
+    manifest_hash: &str,
+    target: &Target,
+    sent: Option<At>,
+) -> Result<(Value, Option<At>), Reply> {
+    data_in_the_session(store, layout, page, manifest, &target.session_id)?;
+    let has_data = has_data(store, layout, page)?;
+    // The files of the published version, never those of the workspace (FA-R40).
+    let files = off_the_runtime(|| small_app::pinned_files(layout, &page.space_id, manifest_hash))
+        .map_err(|why| {
+            tracing::warn!(page = %page.page_id, why, "the published files were not read");
+            app_call::storage_unavailable()
+        })?;
+    // Nothing is saved after a look (FA-R41), also not by what an earlier request left open in a
+    // run's machine.
+    store.app_data.take_back(&target.session_id);
+    look(store, page, target, files, has_data, sent).await
 }
 
 /// One look at the app's data, and the one prepare that a look can ask for (FA-R153).

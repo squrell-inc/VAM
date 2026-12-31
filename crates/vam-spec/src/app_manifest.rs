@@ -784,7 +784,7 @@ pub fn whole_slot(text: &str) -> Option<&str> {
 
 /// Checks the `effects` map (OA-R1 to OA-R4) and returns the names in order. An entry is
 /// `{label, tool: {connection|broker, name}, args, values}`.
-fn check_effects(
+pub(crate) fn check_effects(
     effects: Option<&Value>,
     actions: &Map<String, Value>,
 ) -> Result<Vec<String>, ManifestError> {

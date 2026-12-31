@@ -5,7 +5,7 @@
 //! value on stdout. The check and the drawing are the ones a page open uses
 //! (`vam_spec::blocks::{check_app_page, draw_app_page}`); the runtime never runs them itself.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -36,6 +36,23 @@ pub struct SmallPage {
     /// The data of the core's check, which HTML parts are also tried with.
     #[serde(default)]
     pub tried: Vec<serde_json::Map<String, serde_json::Value>>,
+    /// The place to draw, already checked against `page.json` (full-apps FA-R394). `None` is the
+    /// first screen, or the whole app when it has no screens.
+    #[serde(default)]
+    pub at: Option<Value>,
+}
+
+/// A move of a drawn screen: the screen it leads to, with the values it sends as text.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Move {
+    pub screen: String,
+    #[serde(default)]
+    pub values: BTreeMap<String, String>,
+    #[serde(default)]
+    pub menu: bool,
+    /// A form with fields to fill: a search.
+    #[serde(default)]
+    pub fields: bool,
 }
 
 /// Whether the page opens.
@@ -43,8 +60,18 @@ pub struct SmallPage {
 #[serde(rename_all = "lowercase")]
 pub enum AppPageExport {
     Ok,
-    /// The page draws, with something the agent should know.
-    Warned(String),
+    /// An app made of files that opens: the names that its drawn screen can send (FA-R394), its
+    /// moves, and which screens lead to which (FA-R392, FA-R393).
+    Shown {
+        actions: Vec<String>,
+        #[serde(default)]
+        moves: Vec<Move>,
+        #[serde(default)]
+        links: BTreeMap<String, BTreeSet<String>>,
+        /// Something the agent should know (FA-R267).
+        #[serde(default)]
+        warning: Option<String>,
+    },
     /// The fault's text, as a page open words it.
     Fault(String),
 }
@@ -62,7 +89,7 @@ mod draw {
     use vam_spec::blocks::{check_app_page, draw_app_page, with_here, Theme};
     use vam_spec::{app_files, app_place, small_app};
 
-    use super::{AppPageExport, AppPageRequest};
+    use super::{AppPageExport, AppPageRequest, Move};
 
     /// The stack the check needs, the same as `vamd`'s page check thread: the page may nest deeply.
     pub const STACK_BYTES: usize = 8 * 1024 * 1024;
@@ -128,22 +155,44 @@ mod draw {
         }
     }
 
+    fn moves(body: &str) -> Vec<Move> {
+        let moves = vam_page::moves(body).into_iter();
+        moves
+            .map(|m| Move {
+                screen: m.screen,
+                values: m.values.into_iter().collect(),
+                menu: m.menu,
+                fields: m.fields,
+            })
+            .collect()
+    }
+
     /// The same for an app made of files, with the words of a publish: one fault per line.
     fn draw_small(app: &super::SmallPage, req: &AppPageRequest) -> AppPageExport {
         let files = &app.files;
         let empty = serde_json::Value::Object(Default::default());
         let data = req.data.as_ref().unwrap_or(&empty);
-        // An app with screens is tried on its first screen, at that place (full-apps FA-R256).
-        let here = app_place::first(&req.manifest).map(|at| with_here(data, &at));
+        // An app with screens is drawn at a place, the first screen without one (FA-R256).
+        let sent = app
+            .at
+            .clone()
+            .and_then(|at| serde_json::from_value(at).ok());
+        let at = sent.or_else(|| app_place::first(&req.manifest));
+        let here = at.map(|at| with_here(data, &at));
         let data = here.as_ref().unwrap_or(data);
-        let drawn = app_files::read(files)
-            .and_then(|read| small_app::page_faults_tried(files, &read, &req.manifest, &app.tried))
-            .and_then(|checked| {
-                small_app::drawn(&checked, data).map(|_| small_app::look_line(&checked))
-            });
+        let drawn = app_files::read(files).and_then(|read| {
+            let checked = small_app::page_faults_tried(files, &read, &req.manifest, &app.tried)?;
+            let page = small_app::drawn(&checked, data)?;
+            let links = small_app::screen_links(files, &read);
+            Ok((page, links, small_app::look_line(&checked)))
+        });
         match drawn {
-            Ok(Some(warning)) => AppPageExport::Warned(warning),
-            Ok(None) => AppPageExport::Ok,
+            Ok((page, links, warning)) => AppPageExport::Shown {
+                moves: moves(&page.body),
+                actions: page.actions,
+                links,
+                warning,
+            },
             Err(faults) => {
                 let lines: Vec<String> = faults.iter().map(ToString::to_string).collect();
                 AppPageExport::Fault(lines.join("\n"))
