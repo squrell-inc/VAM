@@ -13,6 +13,10 @@ use crate::app_ask;
 use crate::app_files::Files;
 use crate::app_place::At;
 
+/// vamd's words when a data checkpoint names no run and its session is a run's. A guest reads
+/// them as: this machine belongs to a run whose task has not arrived yet.
+pub const CHECKPOINT_NEEDS_RUN_LEASE: &str = "lease run_id is required";
+
 /// Most bytes of all files of an app together (FA-R2).
 pub const MAX_APP_BYTES: usize = 256 * 1024;
 /// Largest request that `vam-app` reads (FA-R6).
