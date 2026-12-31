@@ -248,8 +248,21 @@ Under `--mock` the cap counts 1 micro-USD per token, so it can be tried for free
 `--stop-run-usd <amount>` (with `--bench`) also stops a running trial through `POST /v1/runs/{id}/stop`, once the calls it
 has made cost that much or one has no known cost. `--reserve-usd <amount>` (with `--max-usd`) starts no trial unless that
 much of the cap is left (`stoppedAt: "reserve-usd"`, exit 3). `bench.yml` takes both as `stop_run_usd` and `reserve_usd`.
-The CRM from one message (task set 0.9.0) runs with `--stop-run-usd 0.90 --reserve-usd 1`; its mock is free:
-`scripts/e2e/run.sh --bench --mock --scenarios a-model-builds-a-crm-from-one-message`.
+
+**The CRM from one message** (task set 0.9.0, full-apps FA-R430). Its guards are in its scenario (`model.money`), so a paid
+run has them with no flag; flags can only make them stricter.
+
+- The free run goes first: `scripts/e2e/run.sh --bench --mock --scenarios a-model-builds-a-crm-from-one-message`. It
+  exits 1 if a trial does not pass. `bench.yml` runs it itself before a paid run and stops there if it fails.
+- A run is stopped at 0.90 USD recorded, or earlier, once two more calls could pass 1 USD. The node is started with
+  `VAMD_MAX_OUTPUT_TOKENS`, what 0.08 USD buys of the model (8,000 for Claude Sonnet 5.6, 16,000 at most). A run that
+  did not end by itself counts one more uncached call. No run starts with less than 1 USD left.
+- These are estimates of what a call can cost: a tool round is taken to add at most 10,000 tokens, and a prompt that
+  was read from the cache to be read from it again in the next call.
+- The 3 USD are for all dispatches together and are held by hand: every paid run prints what the task has counted so
+  far, and the next one takes that as `--spent-usd` (`spent_usd`), `0` for the first. Without it a paid run is refused.
+  `bench.yml` also refuses two models in one dispatch and "Re-run jobs". A dispatch that died without printing the
+  figure counts as 1 USD for each trial it started.
 
 `--grid <names>` (with `--bench`) runs each trial as the control and then once per name with one switch changed
 (`loop-detect`, `repair-budget`, `thinking-keep`, `tool-search`, `capability-map`, `judge`; see

@@ -189,6 +189,8 @@ pub struct BenchOpts {
     pub stop_run_micro: Option<i64>,
     /// `--reserve-usd`: start no trial unless this much of the cap is left.
     pub reserve_micro: Option<i64>,
+    /// `--spent-usd`: what earlier dispatches of a guarded task spent, in micro-USD.
+    pub spent_before_micro: Option<i64>,
     /// `--grid` names: each trial also runs once per name with that one switch changed.
     pub grid: Vec<String>,
 }
@@ -587,6 +589,41 @@ pub fn bench_version(
         }
     }
     Ok(version)
+}
+
+/// The guards of a paid run, from the strictest task that carries them.
+struct Guarded {
+    bound: crate::bench::CallBound,
+    stop_micro: i64,
+    before_micro: i64,
+    total_micro: i64,
+    /// The task's total less what was spent before.
+    left_micro: i64,
+}
+
+fn money_guard(
+    run_list: &[&Scenario],
+    models: &[String],
+    before_micro: Option<i64>,
+) -> Result<Option<Guarded>, String> {
+    let Some(money) = run_list
+        .iter()
+        .filter_map(|s| s.model.as_ref()?.money)
+        .min_by(|a, b| a.total_usd.total_cmp(&b.total_usd))
+    else {
+        return Ok(None);
+    };
+    let before_micro = before_micro.ok_or(
+        "this task has a total over all dispatches: pass --spent-usd (spent_usd), 0 for the first",
+    )?;
+    let total_micro = crate::bench::parse_usd("totalUsd", money.total_usd)?;
+    Ok(Some(Guarded {
+        bound: crate::bench::CallBound::of(&money, models)?,
+        stop_micro: crate::bench::parse_usd("stopRunUsd", money.stop_run_usd)?,
+        before_micro,
+        total_micro,
+        left_micro: total_micro.saturating_sub(before_micro).max(0),
+    }))
 }
 
 /// `--bench --recorded DIR`: aggregates saved trials, starts nothing.
@@ -1000,6 +1037,25 @@ pub fn run(o: RunOpts) -> i32 {
             return 2;
         }
     };
+    // A paid run of a task with money guards (FA-R430).
+    let guarded = match (&o.bench, &bench_plan) {
+        (Some(b), Some((models, _))) if !b.mock => {
+            match money_guard(&run_list, models, b.spent_before_micro) {
+                Ok(g) => g,
+                Err(e) => {
+                    eprintln!("vam-e2e run --bench: {e}");
+                    return 2;
+                }
+            }
+        }
+        _ => None,
+    };
+    if let Some(g) = &guarded {
+        extra_env.push((
+            "VAMD_MAX_OUTPUT_TOKENS".to_string(),
+            g.bound.output_tokens.to_string(),
+        ));
+    }
     // The mock providers connector scenarios use start before vamd, so vamd can be told where
     // they are.
     let uses_mocks = run_list.iter().any(|s| {
@@ -1196,9 +1252,17 @@ pub fn run(o: RunOpts) -> i32 {
         (Some(b), Some((models, _))) => grid_work(&run_list, models, b.k, &grid),
         _ => run_list.iter().map(|s| (*s, None, None)).collect(),
     };
-    let cap = o.bench.as_ref().and_then(|b| b.max_usd_micro);
-    let reserve = o.bench.as_ref().and_then(|b| b.reserve_micro);
-    engine.set_run_stop(o.bench.as_ref().and_then(|b| b.stop_run_micro));
+    let mut cap = o.bench.as_ref().and_then(|b| b.max_usd_micro);
+    let mut reserve = o.bench.as_ref().and_then(|b| b.reserve_micro);
+    let mut stop_run = o.bench.as_ref().and_then(|b| b.stop_run_micro);
+    if let Some(g) = &guarded {
+        // The flags can only make the task's guards stricter.
+        cap = Some(cap.map_or(g.left_micro, |c| c.min(g.left_micro)));
+        reserve = Some(reserve.map_or(g.bound.run_micro, |r| r.max(g.bound.run_micro)));
+        stop_run = Some(stop_run.map_or(g.stop_micro, |s| s.min(g.stop_micro)));
+        engine.set_call_bound(Some(g.bound.clone()));
+    }
+    engine.set_run_stop(stop_run);
     let mut spent: i64 = 0;
     let mut stopped: Option<crate::bench::CapStop> = None;
     let mut trial_models: Vec<Option<String>> = Vec::new();
@@ -1279,9 +1343,21 @@ pub fn run(o: RunOpts) -> i32 {
                 Some("cost-missing") => None,
                 _ => crate::bench::cap_cost_micro(&res.measure()),
             };
+            let unrecorded = engine.unrecorded_micro();
+            if unrecorded > 0 {
+                eprintln!("vam-e2e run --bench: the run was cut off; {unrecorded} micro-USD are counted for a call that may be billed without a record");
+            }
+            let c = c.map(|c| c.saturating_add(unrecorded));
             match crate::bench::cap_check(spent, c, cap) {
                 Ok(total) => spent = total,
-                Err(stop) => stopped = Some(stop),
+                Err(stop) => {
+                    // An unknown cost counts as a whole run.
+                    spent = match (c, &guarded) {
+                        (None, Some(g)) => spent.saturating_add(g.bound.run_micro),
+                        _ => stop.spend_micro,
+                    };
+                    stopped = Some(stop);
+                }
             }
         }
         // The live cap: checked between entries only (HH-R146).
@@ -1307,6 +1383,14 @@ pub fn run(o: RunOpts) -> i32 {
         }
     }
     engine.vamd.stop();
+    if let Some(g) = &guarded {
+        println!(
+            "vam-e2e run --bench: counted {:.2} USD in this run, {:.2} USD of the task's {:.2} so far; pass the second number as --spent-usd (spent_usd) next time",
+            spent as f64 / 1e6,
+            g.before_micro.saturating_add(spent) as f64 / 1e6,
+            g.total_micro as f64 / 1e6,
+        );
+    }
     if let Some(stop) = &stopped {
         eprintln!(
             "vam-e2e run {}: stopped at the cost cap ({}): {} micro-USD spent, {} of {} {} run",
@@ -1335,8 +1419,11 @@ pub fn run(o: RunOpts) -> i32 {
     } else if o.bench.is_some() {
         // A trial that does not pass is a measurement. Only a trial the harness could not run
         // (class harness or env) fails the invocation.
-        let broken = results.iter().any(|(_, r, _)| {
-            matches!(
+        // The free run of a guarded task goes first and has to pass (FA-R430).
+        let mock = o.bench.as_ref().is_some_and(|b| b.mock);
+        let broken = results.iter().any(|(s, r, _)| {
+            let guarded = s.model.as_ref().is_some_and(|m| m.money.is_some());
+            (mock && guarded && r.report != crate::runner::Report::Pass) || matches!(
                 &r.outcome,
                 crate::runner::Outcome::Failed { class, .. }
                     if matches!(class, crate::scenario::Class::Harness | crate::scenario::Class::Env)
@@ -1639,6 +1726,24 @@ pub fn parse_budget(s: &str) -> Result<Duration, String> {
 
 #[cfg(test)]
 mod tests {
+    /// FA-R430: a paid run of a task with a total needs what was spent before, and gets the rest.
+    #[test]
+    fn a_guarded_task_needs_what_was_spent_before() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../e2e/scenarios");
+        let text = std::fs::read_to_string(dir.join("a-model-builds-a-crm-from-one-message.yaml"))
+            .unwrap();
+        let s: crate::scenario::Scenario = serde_yaml::from_str(&text).unwrap();
+        let models = ["anthropic/claude-sonnet-5.6".to_string()];
+        assert!(super::money_guard(&[&s], &models, None).is_err());
+        let g = super::money_guard(&[&s], &models, Some(1_200_000))
+            .unwrap()
+            .expect("guarded");
+        assert_eq!((g.stop_micro, g.bound.run_micro), (900_000, 1_000_000));
+        assert_eq!((g.left_micro, g.bound.output_tokens), (1_800_000, 8_000));
+        let spent = super::money_guard(&[&s], &models, Some(4_000_000));
+        assert_eq!(spent.unwrap().expect("guarded").left_micro, 0);
+        assert!(super::money_guard(&[], &models, None).unwrap().is_none());
+    }
 
     fn slice_ok() -> SliceFlags {
         SliceFlags {

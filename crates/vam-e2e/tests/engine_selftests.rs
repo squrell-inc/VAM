@@ -1558,6 +1558,38 @@ fn firecracker_scenarios_preflight_a_vm_node() {
     assert_eq!(failed(&r), ("when.0".to_string(), Class::Env));
 }
 
+/// FA-R430: with a call bound the run is stopped below 0.90 USD, and a run that did not end by
+/// itself counts one more call as spent.
+#[test]
+fn a_cut_off_run_counts_a_call_that_may_be_billed() {
+    let sonnet = "anthropic/claude-sonnet-5.6";
+    let data = json!({"modelName": sonnet, "promptTokens": 1000, "completionTokens": 60_000});
+    for (state, cut) in [("RUN_STATE_RUNNING", true), ("RUN_STATE_SUCCEEDED", false)] {
+        let fake = Fake::new();
+        fake.plan(Plan {
+            states: vec![state],
+            events: vec![("vam.v1.inference.completed", json!({ "data": data }))],
+            ..Default::default()
+        });
+        let mut e = make(&fake, fast(), Some("process"));
+        e.set_run_stop(Some(900_000));
+        e.set_call_bound(Some(vam_e2e::bench::CallBound {
+            run_micro: 700_000,
+            output_tokens: 8_000,
+            model: sonnet.to_string(),
+        }));
+        let s = scen(&format!(
+            "when:\n  - chat: {{ text: \"e2e-step:a go\", budget: 600ms }}\n{ACTIVE}"
+        ));
+        go(&mut e, &s);
+        // Cold: 71,000 written (177,500) and 8,000 out (80,000).
+        let want = if cut { 257_500 } else { 0 };
+        assert_eq!(e.unrecorded_micro(), want, "{state}");
+        // 0.60 USD recorded: under 0.90, yet two more calls would pass 0.70.
+        assert_eq!(e.cost_stop(), cut.then_some("stop-run-usd"), "{state}");
+    }
+}
+
 /// FA-R430 with made-up events: a running run whose calls cost 0.90 USD or have no known cost is
 /// stopped through the node, once; under that, and without the flag, it is left alone.
 #[test]
