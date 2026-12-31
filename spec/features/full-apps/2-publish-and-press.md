@@ -263,6 +263,8 @@ stand-in is needed.
 | 2026-12-29 | FA-R42 | B | coordinator 2026-12-29 12:09Z | | For the look of an open vamd waits 2 s longer than the guest, not 10 (FA-R156) |
 | 2026-12-29 | FA-R44 | B | coordinator 2026-12-29 12:09Z | | The codes and times also hold for an open, with `app_change_failed` for `change_failed` (FA-R155, FA-R156) |
 | 2026-12-30 | FA-R42 | A | coordinator 2026-12-30 05:46Z | | The core also has its own list of refused system calls: no signal to another process, no new process or session, no change of a file's mode, owner, times or attributes, no new namespace, and no `bpf`, `perf_event_open`, `userfaultfd` or `keyctl`; `clone3` answers `ENOSYS`; threads start |
+| 2026-12-30 | FA-R43 | B | coordinator 2026-12-30T19:20Z | | After a press only the questions of the place run (FA-R249, FA-R258). From FA10, `full-apps/10-screens.md`. |
+| 2026-12-30 | FA-R46 | B | coordinator 2026-12-30T19:20Z | | Also for a press that names an older version, and for old apps (FA-R260). From FA10, `full-apps/10-screens.md`. |
 
 ## Questions to the owner
 

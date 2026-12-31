@@ -53,7 +53,7 @@ Do not re-litigate without editing this list. All are from the design, approved 
 | [x] | FA7 In Squrell App | FA6; FA5 for the permissions screen | `7-in-squrell-app.md` in Squrell-App and `7-typed-text.md` here (the page script), approved 2026-12-29 |
 | [ ] | FA8 Proof: speed, real machines, a real model | FA7, FA10 to FA16 | `8-proof.md` |
 | [x] | FA9 Company rules | FA4 | `9-company-rules.md` here and in Squrell-App (the Look screen), approved 2026-12-29 |
-| [ ] | FA10 Screens | | `10-screens.md` |
+| [x] | FA10 Screens | | `10-screens.md` |
 | [ ] | FA11 Logic and lists | | `11-logic-and-lists.md` |
 | [x] | FA12 Charts | | `12-charts.md`, approved 2026-12-30. Unproven: Safari, Firefox, a real touch screen, boxes under 250 px; the browser checks were throwaway Chromium scripts |
 | [~] | FA13 Own blocks | FA10 | `13-own-blocks.md` |
@@ -1877,8 +1877,8 @@ update of a ruled table that writes rows (it can change the row between the look
 - [x] `FA-10.28` **The first screen everywhere else** (R261): `open_data` never takes the state of another place (question 3).
 
 ### W8: the contract and the papers (PR 2)
-- [ ] `FA-10.29` `docs/api/openapi.yaml` (`at`, `version`, `gone`, codes) and the made types.
-- [ ] `FA-10.30` `AGENTS.md`, the text of `page_publish`, the `Status` lines, the dated rows of the changed specs, "From FA10's build" in Follow-ups, the release note, the log row.
+- [x] `FA-10.29` `docs/api/openapi.yaml` (`at`, `version`, `gone`, codes) and the made types.
+- [x] `FA-10.30` `AGENTS.md`, the text of `page_publish`, the `Status` lines, the dated rows of the changed specs, "From FA10's build" in Follow-ups, the release note, the log row.
 
 **Coverage.** R240, 242: 10.4, 10.5. R241: 10.4, 10.22. R243: 10.8, 10.14. R244: 10.9, 10.13. R245: 10.9. R246, 247: 10.10, 10.12. R248: 10.6, 10.11, 10.12. R249, 250: 10.6, 10.15. R251, 252: 10.6, 10.16.
 R253: 10.11, 10.17, 10.22. R254: 10.7, 10.22. R255: 10.7, 10.24, 10.25. R256: 10.24. R257: 10.16, 10.24. R258: 10.25. R259: 10.16, 10.27. R260: 10.26. R261: 10.18, 10.21, 10.28. R262: 10.14. R263, 264: 10.19. R265: 10.7, 10.20. R266: 10.24, 10.25.
@@ -2115,6 +2115,16 @@ If FA10 is late, PR 1 to 3 are finished and merged, since `parts/` is still refu
     machine's end.
 - **From FA9's build, for the release check:** in a real microVM with `VAMD_SUSPEND_BETWEEN_RUNS` on, change the rules between two messages, and while a run waits for an approval. The parts have unit tests, their wiring in `manager.rs` has none.
 - **From FA9's build:** a skill other than the rules for apps that changed while a run was parked can still get into the workspace's disk template through the parked disk (read in code, not tried). The mark `no-template` closes it for the rules; widen it when suspending between runs is switched on by default.
+- **From FA10's build:**
+  - FA11: once `app.go` exists a press or look may answer another place than asked for; FA-R266 then allows any place that passes
+    FA-R255. Files in `logic/` count for the 100.
+  - FA13: questions inside own blocks count for the screen that uses them (FA-R249).
+  - FA15: `at`, `version`, `gone`, `not_there`; the names `go_…` and `back` in the action message; a menu entry sends `menu: "<screen>"`.
+  - FA16: `try_app` and `use_app` get a place; join `spec/page/blocks/screens.md` to the guide and drop the mark `screens` in the catalog.
+  - Team apps: share an answer only for the same place (add it to the key of TA-R56).
+  - A button that gains only a page `confirm:`, its action still `:free`, still runs from an older page version.
+  - Not run for FA10: clippy 1.97 (the pinned toolchain), a microVM, the smoke set, macOS and arm64.
+- **For the release note:** a press that names a `version` can now be refused, also in old apps.
 
 ## Progress log
 
@@ -2179,3 +2189,4 @@ If FA10 is late, PR 1 to 3 are finished and merged, since `parts/` is still refu
 - FA15 (2026-12-31): built against a made-up node and merged (VAM #638, Squrell-App #182). Run by hand once FA10 is on the lane: `e2e/full-apps-screens.live.spec.ts` in Squrell-App, and recheck the field names (`at`, `version`, `gone`, `field`, `appAccents`). A widget move answers "This isn't possible here."
 | 2026-12-30 | FA13 | Wave plan approved by the coordinator with five defaults. W1a merged (#640). W0: five scenarios, all pending; `cargo run -p vam-e2e -- check` only, none run |
 | 2026-12-30 | FA10 W6 | Publish, open with `at` and the guest (10.21 to 10.24). The guest writes the first screen as the picture; a place is checked before a machine starts and again in the open's turn; a machine's place is believed only for the one asked for. Its 12 scenarios are active; 16 of 16 green with the four older ones of W6's line, none run on a microVM. A press with `at` or `version` is W7 |
+| 2026-12-31 | FA10 W8 | `openapi.yaml` and the SDK types, `AGENTS.md`, `page_publish`'s text, `screens.md`, the spec verified (FA-R240 to R266 met) and the dated rows (10.29, 10.30). Not run: clippy 1.97, a microVM, the smoke set, macOS, arm64 |
