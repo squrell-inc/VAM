@@ -798,7 +798,7 @@ All are new, `needs: process`, `status: pending` with `expectFail: { step, class
 |---|---|---|---|---|---|---|---|
 | W0 | 5.1, 5.2 | Sonnet low | Scenarios after a pattern, one spec row | `e2e/scenarios/`, `e2e/world/`, spec 5 | none | M, 700 YAML | [x] |
 | W1 | 5.3 to 5.5 | Sonnet medium | Two migrations, and each reader named here | `app_place.rs`, `cleanup*`, `app_retention.rs`, `pages.rs`, `data_sets/` | W0 | M, 500 | [x] |
-| W2 | 5.6, 5.7 | Sonnet high | Security: VAM writes into a machine | `vsock_rpc.proto`, `vam-runtime`, `driver.rs` | W0 | M, 500 | [ ] |
+| W2 | 5.6, 5.7 | Sonnet high | Security: VAM writes into a machine | `vsock_rpc.proto`, `vam-runtime`, `driver.rs` | W0 | M, 500 | [x] |
 | W3 | 5.8 to 5.10 | Sonnet high | Security: whose files go where, half-made copies | new `app_copy.rs`, `use_app*`, `security.rs` | W1, W2 | M, 600 | [ ] |
 | W4 | 5.11 to 5.13 | Sonnet high | Security: a card that can't be skipped, and what its yes is for | new `page_publish/card.rs`, `security.rs`, `hitl.rs` | W3 | M, 600 | [ ] |
 | W5 | 5.14 to 5.17 | Sonnet high | Security and concurrency: two workspaces, the line, one commit | `page_publish.rs`, `page_publish/{in_the_line,shared}.rs`, `pages.rs` | W4 | L, 900 | [ ] |
@@ -831,9 +831,9 @@ W1 and W2 share no file and may run side by side in two worktrees.
 **Trap:** `moved_away` must go on refusing in W1. **T1:** `cargo test -p vam-orchestrator --lib -- app_place app_move cleanup app_retention data_sets pages:: copies restore`. Scenarios: `a-moved-app-outlives-its-old-workspace,deleting-a-moved-app-leaves-nothing-on-the-disk`.
 
 ### W2: the message
-- [ ] `TA-5.6` **In the machine** (R132). `PutNewFolder { folder, files }`, answer: done, or a refusal with a code. Only `apps/<name>`, only names of an app's files (the shared `is_app_file`), at most 2 MiB. Written next to its place and renamed at the end, as the agent's user. It never follows a link, on
+- [x] `TA-5.6` **In the machine** (R132). `PutNewFolder { folder, files }`, answer: done, or a refusal with a code. Only `apps/<name>`, only names of an app's files (the shared `is_app_file`), at most 2 MiB. Written next to its place and renamed at the end, as the agent's user. It never follows a link, on
   no part of the way, and leaves nothing behind when it fails. Tests: the spec's list, `apps` itself a link, a folder that appears between the check and the rename.
-- [ ] `TA-5.7` **From VAM** (R132, R133). The exchange in `driver.rs`, in pieces when long; "doesn't know the message" as an answer of its own. Tests: a machine that knows it, one that doesn't, one that never answers, a link that breaks after the message.
+- [x] `TA-5.7` **From VAM** (R132, R133). The exchange in `driver.rs`, in pieces when long; "doesn't know the message" as an answer of its own. Tests: a machine that knows it, one that doesn't, one that never answers, a link that breaks after the message.
 
 **Traps**
 1. Open the long way in (fact 3) for this name only; every other method stays refused in pieces.
