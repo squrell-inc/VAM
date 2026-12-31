@@ -73,8 +73,8 @@ Contract: GET /v1/people, 400 and 403
 Status: met
 
 **AC-R20** WHEN `GET /v1/people` passes AC-R19 THE SYSTEM SHALL answer
-`{people: [{userId, label, username, hasAssistant}]}` with at most 5 active users whose display
-name (any word) or username starts with `q`, ignoring letter case; never the caller,
+`{people: [{userId, label, username, hasAssistant}]}` with at most 5 active users where each word of `q` starts
+a word of the display name or the username, in any order, ignoring letter case; never the caller,
 deactivated users, the seeded `operator` and `local` rows or `marketplace:<id>` rows (Q8);
 `hasAssistant` is true when PA1 resolves a primary agent the person may use.
 Proves: a-member-finds-colleagues-by-name-to-tag, a-colleague-with-no-assistant-cannot-be-asked
@@ -329,3 +329,4 @@ Pending coordinator approval (to be recorded as: approved by the coordinator for
 | 2026-12-07 | AC-R26 | A | orchestrator | #316 | Mentions on messages are derived at read time from the stored ids (plan default, approved by the coordinator), not recorded on the log entry. |
 | 2026-12-07 | AC-R32 | A | orchestrator | #316 | The duplicate case is proven by unit test (an_ask_person_duplicate_shows_no_card); the scenario has no duplicate step. |
 | 2026-12-07 | runner | A | orchestrator | #316 | vam-e2e changes: `approve` picks the latest run with a pending approval; the runs count includes refused starts; a wanted `false` matches an omitted field under an existing parent. |
+| 2026-12-31 | AC-R20 | B | coordinator | | Each typed word must match, in any order, so a full name finds the person |

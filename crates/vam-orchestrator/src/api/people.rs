@@ -1,8 +1,8 @@
 //! `GET /v1/people?q=` (ask-colleague AC-R19 to AC-R21): find a colleague by name to tag.
 //!
 //! `runs:write`, so an App key never reaches it (the narrowing layer has no row for it). Up to
-//! five active users whose username or any white-space word of their display name starts with
-//! `q`, ignoring letter case; never the caller, a deactivated user, the seeded `operator` and
+//! five active users where each word of `q` starts the username or a white-space word of their
+//! display name, ignoring letter case; never the caller, a deactivated user, the seeded `operator` and
 //! `local` rows or a `marketplace:` row. Labels are read now, never copied.
 
 use std::sync::OnceLock;
@@ -56,14 +56,16 @@ struct Candidate {
     role: String,
 }
 
-/// Whether `username` or any white-space word of `display_name` starts with `q_lower`
-/// (lower case), ignoring letter case.
+/// Whether every white-space word of `q_lower` (lower case) starts `username` or some word of
+/// `display_name`, ignoring letter case and the order of the words.
 fn matches(q_lower: &str, username: &str, display_name: Option<&str>) -> bool {
-    username.to_lowercase().starts_with(q_lower)
-        || display_name.is_some_and(|name| {
-            name.split_whitespace()
-                .any(|word| word.to_lowercase().starts_with(q_lower))
-        })
+    let parts: Vec<String> = std::iter::once(username)
+        .chain(display_name.unwrap_or_default().split_whitespace())
+        .map(str::to_lowercase)
+        .collect();
+    q_lower
+        .split_whitespace()
+        .all(|word| parts.iter().any(|part| part.starts_with(word)))
 }
 
 /// `%` and `_` in `q` are literal in the SQL prefilter.
@@ -90,10 +92,11 @@ fn find(
         .connection
         .lock()
         .map_err(|_| OrchestratorError::StorageUnavailable)?;
-    // SQL prefilter: LIKE is case-insensitive for ASCII only, so a non-ASCII `q` scans every
-    // active user and Rust makes the final decision.
-    let like = if q.is_ascii() {
-        format!("%{}%", like_escape(q))
+    // SQL prefilter on the first word: LIKE is case-insensitive for ASCII only, so a non-ASCII
+    // word scans every active user and Rust makes the final decision.
+    let first = q.split_whitespace().next().unwrap_or_default();
+    let like = if first.is_ascii() {
+        format!("%{}%", like_escape(first))
     } else {
         "%".to_string()
     };
@@ -224,6 +227,15 @@ mod tests {
         );
         assert!(!matches("da", "ada", None));
         assert_eq!(like_escape("50%_x\\"), "50\\%\\_x\\\\");
+    }
+
+    #[test]
+    fn every_word_of_a_full_name_matches_in_any_order() {
+        for q in ["ada rao", "rao ada", "ad ra", "ada  rao"] {
+            assert!(matches(q, "arao", Some("Ada Rao")), "{q}");
+        }
+        assert!(matches("arao ada", "arao", Some("Ada Rao")));
+        assert!(!matches("ada king", "arao", Some("Ada Rao")));
     }
 
     #[test]
