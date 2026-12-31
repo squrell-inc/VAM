@@ -583,7 +583,7 @@ One after the other in one worktree, each in a fresh agent. **One pull request**
 
 | Wave | Items | Model, effort | Why | Depends on | Size | Status |
 |---|---|---|---|---|---|---|
-| W0 | 7.1 | Sonnet low | Two scenarios after a pattern | none | S, 250 YAML | [ ] |
+| W0 | 7.1 | Sonnet low | Two scenarios after a pattern | none | S, 250 YAML | [x] |
 | W1 | 7.2 to 7.5 | Sonnet **high** | Security and concurrency: one commit, and every waiting request | W0 | M, 800 | [ ] |
 | W2 | 7.6 to 7.8 | Sonnet **high** | Security: who may pass on, admins, the closed account | W1 | M, 700 | [ ] |
 | W3 | 7.9 to 7.12 | Sonnet medium | Notices and fields after a pattern, copies, papers | W2 | M, 600 | [ ] |
@@ -602,7 +602,7 @@ No CI runs on the lane: the thread runs this line itself, once, after W3, with w
 - **Phase 4**: if its presses are in the lane, they must take the owner at their turn too (`rg owner_user_id use_app*`). If not, leave that line for phase 4.
 
 ### W0: the scenarios
-- [ ] `TA-7.1` Both (R200 to 206, 208, 209), as in the spec's table. In the second: `sharedApps.0` with title, `people`, `wholeCompany`, the same on a repeat, and `sharedApps: []` at the end. The activity step (R206) only if `GET .../activity` is in the lane; else leave it for the later phase and say so. The new owner deletes the app at the end.
+- [x] `TA-7.1` Both (R200 to 206, 208, 209), as in the spec's table. Written without the activity step: the route is not in the lane, so R206 is left for the later phase. In the second: `sharedApps.0` with title, `people`, `wholeCompany`, the same on a repeat, and `sharedApps: []` at the end. The activity step (R206) only if `GET .../activity` is in the lane; else leave it for the later phase and say so. The new owner deletes the app at the end.
 **T0:** `cargo run -p vam-e2e -- check`; both once, red at the named step. **Files:** the two models above, `e2e/README.md:616`.
 
 ### W1: the change itself (new file `app_owner.rs`)
