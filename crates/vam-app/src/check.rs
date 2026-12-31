@@ -9,14 +9,14 @@ use std::sync::Arc;
 use rusqlite::config::DbConfig;
 use rusqlite::types::Value as Bound;
 use rusqlite::{ffi, Connection, Statement};
-use serde_json::Value;
+use serde_json::{Map, Value};
 use vam_ask::Clock;
 use vam_spec::app_ask::{Column, Stop};
 use vam_spec::app_core::{
     code, Fault, OldTables, Place, MAX_FAULTS, MAX_QUESTION_ROWS, MAX_WRONG_CHARS,
 };
 use vam_spec::app_files::sql::Sql;
-use vam_spec::app_files::{self, App, Question, Reading, ValueDef, ValueKind, LIB};
+use vam_spec::app_files::{self, App, Question, Reading, Screen, ValueDef, ValueKind, LIB};
 use vam_spec::app_output::clip_chars;
 
 use crate::fault::{self, At, Batch};
@@ -220,21 +220,17 @@ pub fn check(
         .iter()
         .filter(|r| !broken.contains(r.file.as_str()) && !broken.contains(LIB))
         .collect();
+    let places = places(app, &readings, &today);
     let mut shapes = Shapes::new();
 
     run_questions(&mut conn, &mut batch, &sound, &mut failed);
-    // All reading logic of one place shares a time, as in a look (FA-R286).
-    reading::within_place_time(run, || {
-        run_readings(&mut conn, app, run, &readings, &mut failed)
-    });
+    run_readings(&mut conn, app, run, &places, &mut failed);
     if !app.sample.is_empty() {
         for sql in &app.sample {
             step(&mut conn, &mut batch, sample(sql), &mut failed);
         }
         run_questions(&mut conn, &mut batch, &sound, &mut failed);
-        shapes = reading::within_place_time(run, || {
-            run_readings(&mut conn, app, run, &readings, &mut failed)
-        });
+        shapes = run_readings(&mut conn, app, run, &places, &mut failed);
     }
 
     if let Some(late) = failed.late {
@@ -304,49 +300,98 @@ fn time_is_over(run: &Run, failed: &mut Failures) -> bool {
     late
 }
 
-/// Runs each reading logic as a look would, and gives the shape of what each returned.
+/// Reading logic with the values that it is run with.
+type Called<'a> = (&'a Reading, Map<String, Value>);
+
+/// The reading logic of each place, with the values of FA-R253: for each screen what it and the
+/// frame name, and then what none names. A function is run once with the same values.
+fn places<'a>(app: &'a App, readings: &[&'a Reading], today: &str) -> Vec<Vec<Called<'a>>> {
+    let mut seen = HashSet::new();
+    let mut named = HashSet::new();
+    let mut places: Vec<Vec<Called<'a>>> = Vec::new();
+    for screen in &app.screens {
+        let (_, values) = screen_values(screen, today);
+        let mut place = Vec::new();
+        for &logic in readings {
+            let name = &logic.name;
+            if !screen.questions.contains(name) && !app.frame.contains(name) {
+                continue;
+            }
+            named.insert(name.as_str());
+            let given: Map<String, Value> = logic
+                .values
+                .iter()
+                .filter_map(|v| Some((v.name.clone(), values.get(&v.name)?.clone())))
+                .collect();
+            if seen.insert((name.as_str(), Value::Object(given.clone()).to_string())) {
+                place.push((logic, given));
+            }
+        }
+        places.push(place);
+    }
+    let rest = readings.iter().copied();
+    let rest = rest.filter(|logic| !named.contains(logic.name.as_str()));
+    places.push(rest.map(|logic| (logic, Map::new())).collect());
+    places
+}
+
+/// Runs the reading logic of each place as a look would, and gives the shape of what each
+/// returned.
 fn run_readings(
     conn: &mut Connection,
     app: &App,
     run: &Run,
-    readings: &[&Reading],
+    places: &[Vec<Called<'_>>],
     failed: &mut Failures,
 ) -> Shapes {
     let mut shapes = Shapes::new();
-    for logic in readings {
-        // Without screens there is no route that could give values, and those of a route are not
-        // given to logic yet (FA-R291).
-        if !logic.values.is_empty() {
-            failed.add(Fault {
-                file: logic.file.clone(),
-                line: Some(logic.line),
-                place: Some(Place::Question(logic.name.clone())),
-                wrong: if app.screens.is_empty() {
-                    "an app without screens gives reading logic no values"
-                } else {
-                    "reading logic can't take the values of a screen yet"
+    let mut wrong = HashSet::new();
+    for place in places {
+        // All reading logic of one place shares a time, as in a look (FA-R286).
+        reading::within_place_time(run, || {
+            for (logic, values) in place {
+                // Without screens there is no route that could give values.
+                if app.screens.is_empty() && !logic.values.is_empty() {
+                    failed.add(Fault {
+                        file: logic.file.clone(),
+                        line: Some(logic.line),
+                        place: Some(Place::Question(logic.name.clone())),
+                        wrong: "an app without screens gives reading logic no values".to_string(),
+                        fix: "Remove the values from the header.".to_string(),
+                    });
+                    continue;
                 }
-                .to_string(),
-                fix: "Remove the values from the header.".to_string(),
-            });
-            continue;
-        }
-        match reading::work_out(conn, app, run, logic) {
-            Ok(worked) => {
-                shapes.insert(logic.name.clone(), reading::shape(&worked.data));
+                // One fault of a function is enough: the next screen would say it again.
+                if wrong.contains(&logic.name) {
+                    continue;
+                }
+                match reading::work_out(conn, app, run, logic, values) {
+                    Ok(worked) => {
+                        let shape = reading::shape(&worked.data);
+                        let shape = match shapes.remove(&logic.name) {
+                            Some(known) => reading::merged(known, shape),
+                            None => shape,
+                        };
+                        shapes.insert(logic.name.clone(), shape);
+                    }
+                    Err(ended) => {
+                        // Only the time of the check says nothing about the files.
+                        if run.clock.late(Default::default()) == Some(Stop::OutOfTime) {
+                            time_is_over(run, failed);
+                            break;
+                        }
+                        failed.add(reading::fault(logic, &ended));
+                        wrong.insert(logic.name.clone());
+                        // The time of the place is over: the rest of it has none.
+                        if run.clock.late(Default::default()).is_some() {
+                            break;
+                        }
+                    }
+                }
             }
-            Err(ended) => {
-                // Only the time of the check says nothing about the files.
-                if run.clock.late(Default::default()) == Some(Stop::OutOfTime) {
-                    time_is_over(run, failed);
-                    break;
-                }
-                failed.add(reading::fault(logic, &ended));
-                // The time of the place is over: the rest has none.
-                if run.clock.late(Default::default()).is_some() {
-                    break;
-                }
-            }
+        });
+        if failed.late.is_some() {
+            break;
         }
     }
     shapes
@@ -422,15 +467,39 @@ struct Uses {
 }
 
 /// What a check gives for a value without a default: zero, nothing or today.
-fn stand_in(kind: ValueKind, today: &str) -> Bound {
+fn stand_in(kind: ValueKind, today: &str) -> (Bound, Value) {
     match kind {
-        ValueKind::Text => Bound::Text(String::new()),
-        ValueKind::Date => Bound::Text(today.to_string()),
-        ValueKind::Integer | ValueKind::Boolean => Bound::Integer(0),
-        ValueKind::Number => Bound::Real(0.0),
+        ValueKind::Text => (Bound::Text(String::new()), Value::from("")),
+        ValueKind::Date => (Bound::Text(today.to_string()), Value::from(today)),
+        ValueKind::Integer => (Bound::Integer(0), Value::from(0)),
+        ValueKind::Boolean => (Bound::Integer(0), Value::from(false)),
+        ValueKind::Number => (Bound::Real(0.0), Value::from(0.0)),
         // A route takes no list.
-        ValueKind::List => Bound::Null,
+        ValueKind::List => (Bound::Null, Value::Null),
     }
+}
+
+/// The values of a screen in a check (FA-R253): its defaults, and a stand-in where it has none;
+/// what SQLite is given, and the same as JSON.
+fn screen_values(screen: &Screen, today: &str) -> (BTreeMap<String, Bound>, Map<String, Value>) {
+    // With nothing sent, the values are the defaults; each without one gets its stand-in.
+    let given: Vec<ValueDef> = screen
+        .values
+        .iter()
+        .filter(|value| value.default.is_some())
+        .cloned()
+        .collect();
+    let (mut bound, mut used) = values::take(&given, &Default::default())
+        .map(|taken| (taken.bound, taken.used))
+        .unwrap_or_default();
+    for value in &screen.values {
+        if !bound.contains_key(&value.name) {
+            let (sql, json) = stand_in(value.kind, today);
+            bound.insert(value.name.clone(), sql);
+            used.insert(value.name.clone(), json);
+        }
+    }
+    (bound, used)
 }
 
 fn uses(app: &App, question: &Question, today: &str) -> Uses {
@@ -440,21 +509,7 @@ fn uses(app: &App, question: &Question, today: &str) -> Uses {
     };
     let screens = app.screens.iter();
     for screen in screens.filter(|screen| screen.questions.contains(&question.name)) {
-        // With nothing sent, the values are the defaults; each without one gets its stand-in.
-        let given: Vec<ValueDef> = screen
-            .values
-            .iter()
-            .filter(|value| value.default.is_some())
-            .cloned()
-            .collect();
-        let mut bound = values::take(&given, &Default::default())
-            .map(|taken| taken.bound)
-            .unwrap_or_default();
-        for value in &screen.values {
-            bound
-                .entry(value.name.clone())
-                .or_insert_with(|| stand_in(value.kind, today));
-        }
+        let (bound, _) = screen_values(screen, today);
         uses.defs.extend(screen.values.iter().cloned());
         if !uses.runs.contains(&bound) {
             uses.runs.push(bound);

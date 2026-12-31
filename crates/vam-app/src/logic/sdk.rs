@@ -19,8 +19,9 @@ use vam_spec::app_files::sql::{tokens, Kind};
 use vam_spec::app_output::{clip_chars, MAX_MESSAGE_CHARS};
 
 use super::convert::{self, throw};
+use super::go::{self, Moves};
 use super::limits::{MAX_JSON_BYTES, MAX_ROWS};
-use super::{By, Ended};
+use super::{By, Ended, Press};
 use crate::open;
 use crate::rule::{self, List, Where};
 use crate::steps::Held;
@@ -72,6 +73,8 @@ pub(super) struct Host {
     by: Option<By>,
     /// The allowed steps that are on for the press (FA-R284).
     held: Held,
+    /// Where `app.go` goes to; `None` for an app without screens.
+    moves: Option<Rc<Moves>>,
     today: String,
     pub(super) stage: Cell<Stage>,
     pub(super) end: RefCell<Option<End>>,
@@ -116,8 +119,7 @@ impl Host {
     pub(super) fn new(
         conn: Connection,
         clock: Arc<Clock>,
-        by: Option<By>,
-        held: Held,
+        press: Press,
         today: String,
         over_memory: Rc<Cell<bool>>,
     ) -> Self {
@@ -125,8 +127,9 @@ impl Host {
             conn: RefCell::new(conn),
             list: RefCell::default(),
             clock,
-            by,
-            held,
+            by: press.by,
+            held: press.held,
+            moves: press.moves,
             today,
             stage: Cell::new(Stage::Loading),
             end: RefCell::new(None),
@@ -421,6 +424,31 @@ impl Host {
         throw(ctx, &message)
     }
 
+    /// `app.go`: the place after the press (FA-R289).
+    fn go<'js>(&self, ctx: &Ctx<'js>, args: &[Value<'js>]) -> Result<Value<'js>> {
+        self.open(ctx)?;
+        if self.by.is_none() {
+            return throw(ctx, "reading logic only reads: it can't use app.go");
+        }
+        let Some(moves) = &self.moves else {
+            return throw(ctx, "app.go is only for an app with screens");
+        };
+        let Some(screen) = args.first().and_then(|screen| screen.as_string()) else {
+            return throw(ctx, "app.go takes the name of a screen, and its values");
+        };
+        let screen = screen.to_string_lossy()?;
+        self.stage.set(Stage::Reading);
+        let values = go::values(ctx, args.get(1));
+        self.stage.set(Stage::Running);
+        let values = values?;
+        // A getter of the values may have met a limit.
+        self.open(ctx)?;
+        match moves.go(&screen, &values) {
+            Ok(()) => Ok(Value::new_undefined(ctx.clone())),
+            Err(words) => throw(ctx, &words),
+        }
+    }
+
     fn who<'js>(&self, ctx: &Ctx<'js>) -> Result<Value<'js>> {
         self.open(ctx)?;
         let who = match self.by {
@@ -563,14 +591,7 @@ pub(super) fn install<'js>(ctx: &Ctx<'js>, host: &Rc<Host>) -> Result<()> {
     let h = host.clone();
     let stop = Function::new(ctx.clone(), native(move |ctx, args| h.stop(&ctx, &args.0)))?;
     let h = host.clone();
-    // Screens and their places come with FA-R289.
-    let go = Function::new(
-        ctx.clone(),
-        native(move |ctx, _| {
-            h.open(&ctx)?;
-            throw(&ctx, "app.go is only for an app with screens")
-        }),
-    )?;
+    let go = Function::new(ctx.clone(), native(move |ctx, args| h.go(&ctx, &args.0)))?;
     let h = host.clone();
     let by = Function::new(ctx.clone(), native(move |ctx, _| h.who(&ctx)))?;
     let h = host.clone();
