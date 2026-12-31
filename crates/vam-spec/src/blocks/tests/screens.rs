@@ -697,3 +697,38 @@ add = Form("note_add", [Input("body", "Note", required: true)], submit: "Add not
     .unwrap();
     assert!(!own.css.contains(".vam-b-card") && own.assets.is_empty());
 }
+
+/// FA-R267: screens whose styles are over the cap only together publish, with a warning that
+/// says what is over.
+#[test]
+fn screens_too_big_together_warn() {
+    let mut files = club();
+    for name in ["ea", "eb", "ec"] {
+        let text = format!("route {name}() \"{name}\"\nscreen = Column([Text(\"x\")])\n");
+        files.insert(format!("screens/{name}.blocks"), text);
+    }
+    for name in ["people", "person", "notes", "ea", "eb", "ec"] {
+        let file = format!("screens/{name}.blocks");
+        let (mut names, mut more) = (String::new(), String::new());
+        for i in 0..20 {
+            let rules: String = (0..40)
+                .map(|r| format!("p.{name}{i}x{r}{{color:red;margin:1px}}"))
+                .collect();
+            names += &format!("{name}{i}, ");
+            more += &format!("\n{name}{i} = Html(\"<style>{rules}</style><p>x</p>\")");
+        }
+        let text = files[&file].replacen("Column([", &format!("Column([{names}"), 1) + &more + "\n";
+        files.insert(file, text);
+    }
+    let app = read(&files).unwrap();
+    let manifest = page_json(&app, &columns(), 30);
+    let checked =
+        crate::small_app::page_faults(&files, &app, &manifest).unwrap_or_else(|f| panic!("{f:?}"));
+    let said = crate::small_app::look_line(&checked).expect("a warning");
+    assert!(said.contains("too-large") || said.contains("CSS"), "{said}");
+    let plain = club();
+    let app = read(&plain).unwrap();
+    let checked = crate::small_app::page_faults(&plain, &app, &page_json(&app, &columns(), 30))
+        .unwrap_or_else(|f| panic!("{f:?}"));
+    assert_eq!(crate::small_app::look_line(&checked), None);
+}

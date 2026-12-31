@@ -61,9 +61,11 @@ mod template;
 mod tests;
 
 #[cfg(feature = "blocks")]
-pub(crate) use app::draw_app_issues;
+pub use app::LOOK_WARNING;
 #[cfg(feature = "blocks")]
 pub use app::{check_app_page, check_app_screen, draw_app_open, draw_app_page, share_look};
+#[cfg(feature = "blocks")]
+pub(crate) use app::{draw_app_issues, look_warning};
 #[cfg(feature = "blocks")]
 pub use catalog::{
     catalog, catalog_digest, parse_catalog, Catalog, Component, PropSpec, PropType, CATALOG_JSON,
