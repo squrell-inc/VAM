@@ -13,7 +13,7 @@ use crate::manager::{ManagerCommand, SessionManager};
 use crate::page_share::Level;
 
 /// A manager whose machines are up after `boot`, each with a guest that answers questions.
-struct Node {
+pub(super) struct Node {
     _manager: SessionManager,
     started: std::sync::Arc<AtomicUsize>,
     guests: std::sync::Arc<Mutex<Vec<Machine>>>,
@@ -26,7 +26,7 @@ impl Drop for Node {
     }
 }
 
-fn node(w: &World, boot: Duration) -> Node {
+pub(super) fn node(w: &World, boot: Duration) -> Node {
     crate::node_base::hold_for_test("vam/base:2");
     crate::app_call::test_layout::set(Some(layout()));
     let (manager, mut commands) = SessionManager::new(
@@ -72,7 +72,7 @@ fn node(w: &World, boot: Duration) -> Node {
 }
 
 impl Node {
-    fn started(&self) -> usize {
+    pub(super) fn started(&self) -> usize {
         self.started.load(Ordering::Relaxed)
     }
 }

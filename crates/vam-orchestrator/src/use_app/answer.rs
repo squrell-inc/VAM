@@ -43,7 +43,7 @@ impl From<String> for Answer {
 }
 
 impl Answer {
-    pub(super) fn of(ours: impl Into<String>, app: impl Into<String>) -> Self {
+    pub(crate) fn of(ours: impl Into<String>, app: impl Into<String>) -> Self {
         Answer {
             ours: ours.into(),
             app: app.into(),

@@ -1156,6 +1156,10 @@ impl SessionSecurityContext {
                 "{TRY_APP_TOOL} is not available to this agent, because it may not use {missing}"
             ));
         }
+        // The data of a linked folder's app is not in this machine (team-apps TA-R134).
+        if let Some(refusal) = crate::app_copy::try_app_refusal(store, &self.session_id, args) {
+            return Some(refusal);
+        }
         // A test of an app made of files starts only the core. A path that names no app gets
         // the limit of `try_app` (FA-R123).
         let path = args.and_then(|a| match a.fields.get("path")?.kind.as_ref()? {
@@ -1937,6 +1941,22 @@ impl SessionSecurityContext {
             eval_context.hitl_approved = Some(true);
             eval_request.context.hitl_approved = Some(true);
         }
+        // A publish from a folder linked to a shared app asks on a card of its own (TA-R137). Its
+        // yes is spent on sight, also by a call that is refused: it never waits for a later one.
+        let publish = if tool_name == crate::page_publish::TOOL {
+            crate::page_publish::card::of_call(
+                store,
+                &self.session_id,
+                &bound_run,
+                &computed_digest,
+                request.arguments.as_ref(),
+                held || granted,
+            )
+        } else {
+            None
+        };
+        let publish_yes = publish.is_some()
+            && (self.spend_grant(store, crate::page_publish::TOOL, &computed_digest) || held);
         // The saved choice that decided the call, if one did.
         let mut used: Option<Decision> = None;
         // Whether the call is stopped by a fault of VAM's own. The decision, its record and its
@@ -2049,7 +2069,8 @@ impl SessionSecurityContext {
                         diagnostic_message: reason.clone(),
                         matching_policies: vec![],
                     };
-                } else if tool_name == crate::ask_person::TOOL
+                } else if publish.is_some()
+                    || tool_name == crate::ask_person::TOOL
                     || tool_name == crate::background::TOOL
                     || tool_name == crate::use_app::TOOL
                     || crate::request_reply::is_reply_tool(&tool_name)
@@ -2465,6 +2486,32 @@ impl SessionSecurityContext {
                     diagnostic_message: reason.clone(),
                     matching_policies: vec![],
                 };
+            }
+        }
+
+        // page_publish from a linked folder: Cedar, the path rules and every guard allowed the call
+        // (or answered `ask`). The host refuses what it must with no card, and otherwise forces
+        // its own card whatever the policy or a saved choice says: an `allow` can never skip it.
+        // It never allows what an earlier step refused.
+        if let Some(publish) = publish {
+            if outcome.is_allowed() {
+                let gated = publish.and_then(|publish| {
+                    self.gate_publish_shared(
+                        store,
+                        &request,
+                        &publish,
+                        &bound_run,
+                        &canonical_args_json,
+                        &computed_digest,
+                        outcome.clone(),
+                        approvals_refused.as_deref(),
+                        publish_yes,
+                    )
+                });
+                outcome = decided(gated, &mut fault);
+                if !outcome.is_allowed() {
+                    decided_by = crate::run_facts::decided_by::GATE;
+                }
             }
         }
 
@@ -3605,11 +3652,94 @@ impl SessionSecurityContext {
 
     /// Uses up the person's yes to this exact `use_app` call. Whether there was one.
     fn spend_use_app_grant(&self, store: &SqliteWorkflowStore, args_digest: &str) -> bool {
-        let granted = self.store_has_grant(store, crate::use_app::TOOL, args_digest);
+        self.spend_grant(store, crate::use_app::TOOL, args_digest)
+    }
+
+    /// Whether `tool` has a one-time yes for these arguments, which is used up now.
+    fn spend_grant(&self, store: &SqliteWorkflowStore, tool: &str, args_digest: &str) -> bool {
+        let granted = self.store_has_grant(store, tool, args_digest);
         if granted {
-            store.delete_hitl_grant(&self.session_id, crate::use_app::TOOL, args_digest);
+            store.delete_hitl_grant(&self.session_id, tool, args_digest);
         }
         granted
+    }
+
+    /// Decide a `page_publish` to a shared app after Cedar allowed it (or answered `ask`).
+    /// [`crate::page_publish::card::decide`] checks it; a call that must ask parks on the host's
+    /// own card, with no "always" and nothing to amend. What the person said yes to is kept for
+    /// the publish that follows.
+    #[allow(clippy::too_many_arguments)]
+    fn gate_publish_shared(
+        &self,
+        store: &SqliteWorkflowStore,
+        request: &ToolIntentRequest,
+        publish: &crate::page_publish::card::Linked,
+        run_id: &str,
+        canonical_args: &serde_json::Value,
+        args_digest: &str,
+        allowed: DecisionOutcome,
+        refuse_park: Option<&str>,
+        said_yes: bool,
+    ) -> Gated {
+        use crate::page_publish::card::{self, Next};
+        let next = card::decide(
+            store,
+            publish,
+            &self.session_id,
+            run_id,
+            args_digest,
+            said_yes,
+        )?;
+        let (message, locked_reason, plan) = match next {
+            Next::Go(plan) => {
+                store
+                    .publish_cleared
+                    .keep(&self.session_id, &request.call_id, plan);
+                return Ok(allowed);
+            }
+            Next::Ask {
+                message,
+                locked_reason,
+                plan,
+            } => (message, locked_reason, plan),
+        };
+        // An App that denies approvals never parks a call for a person (AS-R28).
+        if let Some(text) = refuse_park {
+            return Err(ToolFailure::refused(text));
+        }
+        let Some(key) = lease_attempt_key(request.lease.as_ref()) else {
+            return Err(ToolFailure::fault(NO_LEASE));
+        };
+        let approval = crate::hitl::StartPlaybookApproval {
+            // Nothing can be edited: the person approves exactly this call.
+            amendable_schema: serde_json::json!({}),
+            message,
+            locked_reason: Some(locked_reason.to_string()),
+        };
+        let request_id = self.allocate_hitl_request_id();
+        let timeout_secs = store
+            .tool_hitl_timeout_secs()
+            .unwrap_or(crate::allowed_models::DEFAULT_TOOL_HITL_TIMEOUT_SECS);
+        store
+            .register_hitl_suspend_custom(
+                &key,
+                &self.session_id,
+                &ResourceId {
+                    urn: request_id.clone(),
+                },
+                crate::page_publish::TOOL,
+                // The resumed call is made from these args, so they are the call's own.
+                &canonical_args.to_string(),
+                args_digest,
+                Some(unix_timestamp().saturating_add(timeout_secs)),
+                Some(&approval),
+            )
+            .map_err(|e| ToolFailure::fault(format!("failed to register HITL suspend: {e}")))?;
+        card::keep_plan(store, &request_id, &plan);
+        Ok(DecisionOutcome::Suspend {
+            approval_request_id: request_id,
+            diagnostic_message: "Publishing a shared app needs the person's approval".to_string(),
+        })
     }
 
     /// Decide a `use_app` call after Cedar allowed it (or answered `ask`).

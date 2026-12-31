@@ -25,6 +25,8 @@ fn page(store: &SqliteWorkflowStore, kind: &str) -> String {
             bytes_total: 1,
             asset_count: 0,
             clean_report: "[]",
+            published_by: Some("ada"),
+            made_from: None,
         })
         .unwrap()
         .page_id

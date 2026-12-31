@@ -178,6 +178,8 @@ fn publish_at(w: &World, owner: &str, png: &[u8], path: &str) -> String {
             bytes_total: stored.bytes_total,
             asset_count: 1,
             clean_report: "[]",
+            published_by: None,
+            made_from: None,
         })
         .unwrap()
         .page_id
@@ -322,6 +324,8 @@ fn publish_app(w: &World, owner: &str) -> String {
             bytes_total: stored.bytes_total,
             asset_count: 1,
             clean_report: "[]",
+            published_by: None,
+            made_from: None,
         })
         .unwrap()
         .page_id
@@ -372,6 +376,8 @@ fn publish_broken(w: &World, owner: &str, kind: &str) -> (String, String) {
             bytes_total: stored.bytes_total,
             asset_count: 0,
             clean_report: "[]",
+            published_by: None,
+            made_from: None,
         })
         .unwrap()
         .page_id;

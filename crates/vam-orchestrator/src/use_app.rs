@@ -144,6 +144,10 @@ pub(crate) enum Request {
     Read {
         app: String,
     },
+    /// Put a shared app's files into a new folder of the run's workspace (TA-R130).
+    Copy {
+        app: String,
+    },
     Press {
         app: String,
         button: String,
@@ -168,11 +172,18 @@ fn argument<'a>(args: &'a Struct, name: &str) -> Option<&'a Kind> {
 /// What a call with these arguments did when it was denied.
 pub(crate) fn nothing_done(args_json: &str) -> &'static str {
     let args = serde_json::from_str::<Value>(args_json).unwrap_or_default();
-    if args["query"].is_null() {
+    if args["copy"] == true {
+        crate::app_copy::NOTHING_COPIED
+    } else if args["query"].is_null() {
         NOTHING_PRESSED
     } else {
         NOTHING_CHANGED
     }
+}
+
+/// Whether the call asks for a copy, well formed or not.
+pub(crate) fn is_copy(args: &Struct) -> bool {
+    !matches!(argument(args, "copy"), None | Some(Kind::BoolValue(false)))
 }
 
 /// Whether the call is a question about an app's data, well formed or not.
@@ -193,6 +204,7 @@ fn bad_request(what: impl std::fmt::Display) -> String {
 
 pub(crate) fn parse(args: &Struct) -> Result<Request, String> {
     let (mut app, mut button, mut values, mut query) = (None, None, None, None);
+    let mut copy = false;
     let mut names: Vec<&String> = args.fields.keys().collect();
     names.sort();
     for name in names {
@@ -205,6 +217,13 @@ pub(crate) fn parse(args: &Struct) -> Result<Request, String> {
         match name.as_str() {
             "app" => app = text()?,
             "button" => button = text()?,
+            "copy" => {
+                copy = match given {
+                    None => false,
+                    Some(Kind::BoolValue(copy)) => *copy,
+                    Some(_) => return Err(bad_request("`copy` must be true or false")),
+                }
+            }
             "query" => {
                 query = match given {
                     None => None,
@@ -228,6 +247,15 @@ pub(crate) fn parse(args: &Struct) -> Result<Request, String> {
                 )))
             }
         }
+    }
+    if copy {
+        if button.is_some() || values.is_some() || query.is_some() {
+            return Err(bad_request(
+                "`copy` goes with `app` alone: copy in a call of its own",
+            ));
+        }
+        let app = app.ok_or_else(|| bad_request("`copy` needs `app`"))?;
+        return Ok(Request::Copy { app });
     }
     if let Some(query) = query {
         if button.is_some() || values.is_some() {
@@ -268,13 +296,13 @@ fn press_key(run_id: &str, call_id: &str) -> String {
 
 /// The node's files.
 #[cfg(not(test))]
-fn layout() -> vam_storage::Drive9Layout {
+pub(crate) fn layout() -> vam_storage::Drive9Layout {
     crate::manager::drive9_layout()
 }
 
 /// The files of one unit test alone: other tests move the node's root while they run.
 #[cfg(test)]
-fn layout() -> vam_storage::Drive9Layout {
+pub(crate) fn layout() -> vam_storage::Drive9Layout {
     thread_local! {
         static ROOT: tempfile::TempDir = tempfile::tempdir().expect("a folder for the test");
     }
@@ -357,6 +385,8 @@ pub(crate) enum Cleared {
     Fault(Answer),
     List,
     Read(Box<Published>),
+    /// The shared app whose files are copied.
+    Copy(Box<Published>),
     Press(Box<CheckedPress>),
     Ask(Box<ask::Question>),
     /// The call was made before; its row holds the answer.
@@ -395,6 +425,15 @@ pub(crate) fn plan(
     rule_asks: bool,
     words: impl FnOnce() -> Verdict,
 ) -> Plan {
+    if is_copy(args) {
+        return plan_new(store, place, call_id, args, rule_asks, words).unwrap_or_else(|fault| {
+            Answer {
+                ours: crate::app_copy::not_copied(fault.ours),
+                ..fault
+            }
+            .into()
+        });
+    }
     if is_question(args) {
         // No answer is kept, so one that arrives twice is asked again (UA-R81).
         return plan_new(store, place, call_id, args, rule_asks, words).unwrap_or_else(|fault| {
@@ -441,6 +480,14 @@ fn plan_new(
             Plan {
                 card: rule_asks.then(|| Card::read(&app)),
                 cleared: Cleared::Read(Box::new(app)),
+            }
+        }
+        // A copy asks only where the agent's rule does (TA-R133).
+        Request::Copy { app } => {
+            let app = crate::app_copy::check(store, place, &app)?;
+            Plan {
+                card: rule_asks.then(|| Card::copy(&app)),
+                cleared: Cleared::Copy(Box::new(app)),
             }
         }
         // Reading never asks because of the chat's words (UA-R83).
@@ -573,7 +620,7 @@ fn check_button(
 }
 
 /// A person's refusal in the agent's words: the same code and reason.
-fn reply_fault(reply: &Reply) -> String {
+pub(crate) fn reply_fault(reply: &Reply) -> String {
     refused(
         reply.error_code().unwrap_or("storage_unavailable"),
         reply
@@ -617,7 +664,7 @@ pub(crate) fn yes_stands(
     let same_card = card::first_line(&plan.cleared).as_deref() == message.lines().next();
     let published_at = match &plan.cleared {
         Cleared::Press(press) => press.app.version.created_at,
-        Cleared::Read(app) => app.version.created_at,
+        Cleared::Read(app) | Cleared::Copy(app) => app.version.created_at,
         Cleared::Ask(question) => question.app.version.created_at,
         _ => return same_card,
     };

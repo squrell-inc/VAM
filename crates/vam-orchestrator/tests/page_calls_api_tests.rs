@@ -187,6 +187,8 @@ fn publish(w: &World, space: &str, path: &str, kind: &str, hash: &str) -> String
             bytes_total: 10,
             asset_count: 0,
             clean_report: "[]",
+            published_by: None,
+            made_from: None,
         })
         .unwrap()
         .page_id

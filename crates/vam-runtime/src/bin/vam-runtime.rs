@@ -28,8 +28,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use vam_spec::v1::{
     AskAppDataRequest, CancelTaskRequest, CancelTaskResponse, ErrorStatus, ExecuteTaskRequest,
     ExecuteTaskResponse, ExecuteToolRequest, ExecuteToolResponse, PingRequest, PingResponse,
-    RunAppHandlerRequest, ShutdownRequest, ShutdownResponse, TaskOutcome, TaskOutcomeState,
-    ToolResult, VsockEnvelope,
+    PutNewFolderRequest, PutNewFolderResponse, RunAppHandlerRequest, ShutdownRequest,
+    ShutdownResponse, TaskOutcome, TaskOutcomeState, ToolResult, VsockEnvelope,
 };
 #[cfg(not(feature = "process-guest"))]
 use vam_spec::v1::{ResumeFromSnapshotRequest, ResumeFromSnapshotResponse};
@@ -531,7 +531,7 @@ where
             Err(e) => return Err(e.to_string()),
         };
 
-        // A long `RunAppHandler` request comes in pieces (FA-R41).
+        // A long `RunAppHandler` or `PutNewFolder` request comes in pieces (FA-R41, TA-R132).
         let env = vam_runtime::app_handler::read_request(&mut stream, frame).await?;
         match env.method.as_str() {
             "Ping" => {
@@ -749,6 +749,31 @@ where
                 };
                 let frames = vam_runtime::app_handler::response_frames(&env_out);
                 for frame_out in frames {
+                    frame_out
+                        .write_to(&mut stream)
+                        .await
+                        .map_err(|e| e.to_string())?;
+                }
+            }
+            "PutNewFolder" => {
+                let req = PutNewFolderRequest::decode(&*env.payload).map_err(|e| e.to_string())?;
+                let error = vam_runtime::put_folder::put_new_folder(req)
+                    .await
+                    .err()
+                    .map(|e| ErrorStatus {
+                        code: e.code(),
+                        message: e.to_string(),
+                        details: Vec::new(),
+                        retryable: false,
+                    });
+                let env_out = VsockEnvelope {
+                    method: "PutNewFolderResponse".to_string(),
+                    correlation_id: env.correlation_id,
+                    payload: PutNewFolderResponse {}.encode_to_vec(),
+                    error,
+                    trace_context: None,
+                };
+                for frame_out in vam_runtime::app_handler::response_frames(&env_out) {
                     frame_out
                         .write_to(&mut stream)
                         .await

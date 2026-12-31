@@ -42,6 +42,7 @@ pub fn request(files: &[(&str, &str)], ask: CoreAsk) -> CoreRequest {
             .collect(),
         ask,
         limit_ms: 30_000,
+        no_values: false,
     }
 }
 

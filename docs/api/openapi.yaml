@@ -13749,7 +13749,7 @@ components:
       type: object
       required: [kind, at, user]
       properties:
-        kind: { type: string, enum: [press, published, shared, level, owner, data_went_back, data_deleted] }
+        kind: { type: string, enum: [press, published, went_back, shared, level, owner, data_went_back, data_deleted] }
         at: { type: string, format: date-time }
         user: { $ref: "#/components/schemas/Person" }
         agent: { type: object, description: "`press` by an agent: its name only.", required: [name], properties: { name: { type: string } } }
@@ -13758,7 +13758,8 @@ components:
         errorCode: { type: string }
         values: { description: "`press` of a shared app: the typed values as an object, or the text `not kept`." }
         valuesGone: { type: boolean, description: "`press`: the values were kept and are deleted." }
-        version: { type: integer, description: "`published` only." }
+        version: { type: integer, description: "`published` and `went_back` only." }
+        madeFrom: { type: integer, description: "`published` and `went_back`: the version it was made from, when VAM kept it." }
         about: { $ref: "#/components/schemas/Person" }
         from: { nullable: true, description: "`shared`: `{audience, orgLevel}`. `level`: the level before, `null` for none. `owner`: the owner before, as a person (`{userId, displayName}`)." }
         to: { nullable: true, description: "As `from`, after the change." }

@@ -44,6 +44,8 @@ fn new_version<'a>(space: &'a str, path: &'a str, hash: &'a str) -> crate::pages
         bytes_total: 10,
         asset_count: 0,
         clean_report: "[]",
+        published_by: None,
+        made_from: None,
     }
 }
 
