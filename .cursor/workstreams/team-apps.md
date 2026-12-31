@@ -592,11 +592,11 @@ One pull request into `feat/team-apps`. One wave after the other in one worktree
 
 | Wave | Items | Model, effort | Why | Files | Depends on | Size | Status |
 |---|---|---|---|---|---|---|---|
-| W0 | 4.1 | Sonnet low | Three scenarios after a pattern | `e2e/scenarios/` | none | S, 350 YAML | [ ] |
-| W1 | 4.2, 4.3 | Sonnet high | Security: one wrong order lets a mail press a button | `whose_words.rs`, `whose_words/links.rs`, `choice_use.rs`, `chores.rs`, `open_thread.rs` | W0 | M, 500 | [ ] |
+| W0 | 4.1 | Sonnet low | Three scenarios after a pattern | `e2e/scenarios/` | none | S, 350 YAML | [x] |
+| W1 | 4.2, 4.3 | Sonnet high | Security: one wrong order lets a mail press a button | `whose_words.rs`, `whose_words/links.rs`, `choice_use.rs`, `chores.rs`, `open_thread.rs` | W0 | M, 500 | [x] |
 | W2 | 4.4 to 4.7 | Sonnet high | Security: which apps, which words, which card | `use_app.rs`, `use_app/{answer,card,press}.rs`, new `use_app/shared.rs`, `page_share.rs`, `hitl.rs`, `security.rs` (`gate_use_app`) | W1 | L, 800 | [x] |
 | W3 | 4.8 to 4.11 | Sonnet high | Security and concurrency: checks after a wait, a start that may be dropped | `use_app/{press,ask,shared}.rs`, `manager.rs` (a few lines), `workflow.rs` (one field), `app_call.rs` | W2, **TA2 PR 2** | L, 900 | [x] |
-| W4 | 4.12 to 4.14 | Sonnet medium | A changed answer, and the texts in two crates | `page_data/looking.rs`, `app_call.rs` (`receipt_lines`), `openapi.yaml`, `vam-runtime/src/skills.rs`, `apps.head.md`, docs | W3 | M, 400 | [ ] |
+| W4 | 4.12 to 4.14 | Sonnet medium | A changed answer, and the texts in two crates | `page_data/looking.rs`, `app_call.rs` (`receipt_lines`), `openapi.yaml`, `vam-runtime/src/skills.rs`, `apps.head.md`, docs | W3 | M, 400 | [x] |
 
 **After W2 and before W3** no agent can press or ask a shared app: `runnable_agent` still answers `app_changed`. So a stop between waves is safe.
 
@@ -677,9 +677,9 @@ First merge the lane in, so that TA2's line (TA-2.15) is there.
 **T3:** `cargo test -p vam-orchestrator --lib -- use_app app_call app_queue app_open app_place page_calls`. Scenarios: `an-agent-is-refused-like-its-person,a-free-button-of-a-shared-app-stays-free,an-agent-asks-an-apps-data-and-nothing-changes,a-colleague-opens-and-presses-a-shared-app`.
 
 ### W4: who pressed, and the papers
-- [ ] `TA-4.12` **History and receipt** (R106). As in "Where the spec needs a word". Tests: the owner's agent, a colleague's agent, an agent that is gone; the receipt line without values, a private app's line as before.
-- [ ] `TA-4.13` **What the agent is told** (R113). The description, the text of `app`, `apps.md`. Tests: the lengths, both name shared apps, the sum of waits in `vam-runtime`.
-- [ ] `TA-4.14` **Papers.** `openapi.yaml` and the types made from it, `tools.md`, the new cause in `permissions.md`, the two fields in `run-receipt.md`, `e2e/docs-features.yaml`, the rows in the other specs named in "Spec changes", statuses, this tracker.
+- [x] `TA-4.12` **History and receipt** (R106). As in "Where the spec needs a word". Tests: the owner's agent, a colleague's agent, an agent that is gone; the receipt line without values, a private app's line as before.
+- [x] `TA-4.13` **What the agent is told** (R113). The description, the text of `app`, `apps.md`. Tests: the lengths, both name shared apps, the sum of waits in `vam-runtime`.
+- [x] `TA-4.14` **Papers.** `openapi.yaml` and the types made from it, `tools.md`, the new cause in `permissions.md`, the two fields in `run-receipt.md`, `e2e/docs-features.yaml`, the rows in the other specs named in "Spec changes", statuses, this tracker.
 
 **T4:** `cargo test -p vam-orchestrator --lib -- page_data app_call receipt pages_skill`; `cargo test -p vam-runtime --lib -- skills pep`; `npm run check:gen` in `sdk/typescript`; `cargo run -p vam-e2e -- check`. Scenarios: the CI line.
 
@@ -721,3 +721,4 @@ R100, R101, R102: 4.4. R103: 4.5, 4.9. R104: 4.8, 4.9. R105: 4.7, 4.8, 4.10. R10
 | 2026-12-30 | 1 | W1 to W5: the 17 scenarios and the `place-of-app` step; an app's own place; the move on the first share; deleting, old saves and the old workspace; the refusals of a publish from the old folder and of a pin refresh; the papers. W6 (copies and restore) is left. Scoreboard: 15 of the new scenarios green, 2 pending (W6); fix cycles and wall time not recorded |
 | 2026-12-30 | 1 | W6: the mark of an app's own place in its list, the restore that makes the place again, the papers. Scoreboard: all 17 new scenarios green; fix cycles and wall time not recorded |
 | 2026-12-30 | 1 | Verified, with the last review points: the report of a restore for an app in its own place, the missing tests and the spec changes found in the build. Pull requests 632 and 635; waves 3 to 6 are in one pull request. Scoreboard: all 17 new scenarios green; fix cycles and wall time not recorded |
+| 2026-12-31 | 4 | W0 to W4: agents find, read, ask and press shared apps; history, receipt, tool and guide texts, docs, openapi. All 14 requirements met. Scoreboard: the 3 new scenarios green, 0 red; fix cycles and wall time not recorded |

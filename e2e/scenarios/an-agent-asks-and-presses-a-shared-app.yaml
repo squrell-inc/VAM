@@ -5,8 +5,7 @@ description: >
   A member with use asks their agent about the owner's app. The list names it with owner and level. A read, a count and a free press work. The owner sees the row, the history names the member and the agent, and the receipt names the app and its owner.
 tags: [apps]
 needs: process
-status: pending
-expectFail: { step: then.5, class: product }
+status: active
 given:
   - org-admin
   - agent-that-uses-apps
