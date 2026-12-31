@@ -86,7 +86,7 @@ Status: met
 | `app.by` | `"person"` or `"agent"`, and `"screen"` in reading logic. Not the name |
 | `app.today` | Today as `2026-12-30`, the day that SQL's `date('now')` gives in this run |
 
-A text gives one statement, with values as `:name` from the object beside it, bound and never joined. A missing or an unknown name is an error. `true` and `false` are 1 and 0, and whole numbers beyond 2^53 come as text and may go back as text. Lists and objects as a value are stored as JSON text. `app.go` waits for FA-R289.
+A text gives one statement, with values as `:name` from the object beside it, bound and never joined. A missing or an unknown name is an error. `true` and `false` are 1 and 0, and whole numbers beyond 2^53 come as text and may go back as text. Lists and objects as a value are stored as JSON text.
 Proves: logic-in-javascript-is-an-action-like-any-other; logic-can-stop-a-press-and-nothing-changes; unit tests: vam-app `tests/logic.rs` `app_reads_writes_and_says_who_and_when`, `values_go_into_sql_and_come_back`, `a_call_with_wrong_sql_or_values_is_an_error_of_the_logic`
 Status: met
 
@@ -130,28 +130,28 @@ Proves: logic-can-stop-a-press-and-nothing-changes; unit tests: vam-app `tests/l
 Status: met
 
 **FA-R289** WHEN action logic calls `app.go(screen, values)` THE SYSTEM SHALL work out that place after the press instead of the one that was sent, and answer it as `at`. If the press had an `at`, its `menu` stays and `back` is true when the screen is another one; without it both are as in FA-R255. The last call counts. The values are checked as in FA-R255, and a wrong screen or value is an error of the logic, so nothing is saved. If its record isn't there, it is `gone` (FA-R259). In FA-R266 any place that passes FA-R255 is then allowed. In an app without screens, and in reading logic, a call is an error.
-Proves: logic-opens-the-new-record; Unproven (unit test: vam-app and vam-orchestrator two calls, an unknown screen, a press of an agent)
-Status: pending (second pull request)
+Proves: logic-opens-the-new-record; unit tests: vam-app `tests/moves.rs` `app_go_names_the_place_after_the_press`, `a_wrong_call_of_app_go_is_an_error_of_the_logic`, `a_record_that_app_go_names_and_that_is_not_there_is_gone`, `reading_logic_has_no_app_go`; vam-app `tests/logic.rs` `a_call_with_wrong_sql_or_values_is_an_error_of_the_logic` (an app without screens); vam-orchestrator `app_call::press_place::tests::a_place_of_app_go_is_believed_only_when_it_passes_the_routes`
+Status: met
 
 ### Reading logic
 
 **FA-R290** WHEN a screen names `data.<reading logic>` THE SYSTEM SHALL run it with the questions of this place, on the same state of the data, and give what it returns: any JSON value, `NaN` and endless numbers as null. A list at the top keeps 200 entries and shows "There are more rows" (FA-R48). It counts in the 256 KB of an answer. Returning nothing gives null; a function, a promise and `app.stop` are errors (FA-R292). It never makes a record "gone" (FA-R252): a screen that needs that also shows a `:one` question.
-Proves: a-screen-shows-what-reading-logic-works-out; Unproven (unit test: vam-app each kind of value, 201 entries, a value too large)
-Status: pending (second pull request: "a screen names"; what reading logic returns is built and tested)
+Proves: a-screen-shows-what-reading-logic-works-out; unit tests: vam-app `tests/moves.rs` `only_the_reading_logic_that_a_place_names_runs_at_it`; vam-app `tests/reading.rs` `a_list_at_the_top_keeps_200_entries`; vam-app `tests/logic.rs` `reading_logic_gives_any_value_of_json`, `what_reading_logic_returns_can_not_fill_the_memory_of_the_program`
+Status: met
 
 **FA-R291** WHEN reading logic has values THE SYSTEM SHALL give it the route's values with the rules of FA-R250. In an app without screens it takes none.
-Proves: a-screen-shows-what-reading-logic-works-out; Unproven (unit test: vam-spec a screen without the value, another type)
-Status: pending (second pull request)
+Proves: a-screen-shows-what-reading-logic-works-out; unit tests: vam-spec `app_files::route_values::tests::a_screen_has_each_value_of_its_reading_logic_with_its_type`; vam-app `tests/moves.rs` `reading_logic_gets_the_values_of_the_route`
+Status: met
 
 **FA-R292** WHEN reading logic fails THE SYSTEM SHALL do what it does for a question that fails: a look is 422 with file, line and words, a press that is already saved stays saved and says so, and other screens work.
-Proves: Unproven (unit test: vam-app a failing function in a look, after a press, and in the first screen's picture)
-Status: pending (second pull request: "other screens work"; a look and a saved press are built and tested)
+Proves: unit tests: vam-app `tests/reading.rs` `a_failing_function_in_a_look_names_file_and_line`, `a_press_that_is_saved_stays_saved_when_reading_logic_fails`; vam-app `tests/moves.rs` `only_the_reading_logic_that_a_place_names_runs_at_it`, `a_first_screen_whose_reading_logic_fails_leaves_the_old_picture`
+Status: met
 
 ### The check
 
 **FA-R293** WHEN an app is published or checked THE SYSTEM SHALL compile every file, also `lib.js`, and run each reading logic on the empty tables and on the sample rows, with the values of FA-R253. An error is a fault with file, line and words, at most 20 together with all others. Action logic is only compiled. SQL inside it is read when it runs, so a wrong table name there shows in `try_app`.
-Proves: a-mistake-in-javascript-is-refused-with-file-and-line; Unproven (unit test: vam-app a syntax error in the second file, reading logic that fails only on empty tables)
-Status: pending (second pull request: the values of FA-R253; compile and run without values are built and tested)
+Proves: a-mistake-in-javascript-is-refused-with-file-and-line; unit tests: vam-app `tests/reading.rs` `a_check_compiles_every_file_and_runs_reading_logic`; vam-app `tests/moves.rs` `a_check_runs_reading_logic_with_the_values_of_each_screen`, `a_check_finds_a_mistake_in_a_second_file_and_one_of_empty_tables_only`
+Status: met
 
 **FA-R294** WHEN the page is checked THE SYSTEM SHALL take the shape of reading logic from what it returned on the sample rows, for `page.json` and for the paths in blocks. A field that isn't in it is a warning with a near name and no fault, because the sample may not show everything. Without `sample.sql` any path is allowed.
 Proves: unit tests: vam-app `tests/reading.rs` `a_check_gives_the_shape_from_the_sample_rows_only`, `an_empty_list_names_no_field`; vam-spec `small_app::page_tests::a_field_that_reading_logic_did_not_show_is_a_warning_only`

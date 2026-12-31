@@ -7,6 +7,7 @@
 //! memory, of stack and of time (`limits.rs`).
 
 mod convert;
+mod go;
 pub mod limits;
 mod sdk;
 
@@ -58,6 +59,19 @@ pub struct Logic<'a> {
 
 /// Who presses (`app.by`).
 pub use vam_spec::app_core::By;
+
+pub use go::Moves;
+
+/// What a run of action logic may do; reading logic has none of it.
+#[derive(Default)]
+struct Press {
+    /// Who presses; `None` for reading logic.
+    by: Option<By>,
+    /// The allowed steps that are on for the press (FA-R284).
+    held: Held,
+    /// Where `app.go` goes to; `None` for an app without screens.
+    moves: Option<Rc<Moves>>,
+}
 
 /// Why logic gives no result. In action logic nothing of it may then be saved.
 #[derive(Debug)]
@@ -114,7 +128,8 @@ pub(crate) fn late_words(file: &str, function: &str) -> String {
 }
 
 /// Runs action logic with the checked `values`, inside the transaction that is open on `conn`.
-/// It commits nothing. `held` are the allowed steps that are on for this press. Gives the text that the function returns, `None` for nothing (FA-R287).
+/// It commits nothing. `held` are the allowed steps that are on for this press, and `moves` takes
+/// the place of `app.go`. Gives the text that the function returns, `None` for nothing (FA-R287).
 ///
 /// On an error the caller rolls back.
 pub fn act(
@@ -124,8 +139,11 @@ pub fn act(
     values: &Map<String, Json>,
     by: By,
     held: Held,
+    moves: Option<Rc<Moves>>,
 ) -> Result<Option<String>, Ended> {
-    let got = timed(conn, run, logic, Some(by), Some(values), held)?;
+    let by = Some(by);
+    let press = Press { by, held, moves };
+    let got = timed(conn, run, logic, Some(values), press)?;
     Ok(got.as_str().map(String::from))
 }
 
@@ -138,13 +156,13 @@ pub fn read(
     logic: &Logic<'_>,
     values: &Map<String, Json>,
 ) -> Result<Json, Ended> {
-    timed(conn, run, logic, None, Some(values), Held::default())
+    timed(conn, run, logic, Some(values), Press::default())
 }
 
 /// Loads the files as a run does and calls nothing, for the check. It fails when the function is
 /// not there; with no name it looks for none.
 pub fn load(conn: &mut Connection, run: &Run, logic: &Logic<'_>) -> Result<(), Ended> {
-    timed(conn, run, logic, None, None, Held::default()).map(drop)
+    timed(conn, run, logic, None, Press::default()).map(drop)
 }
 
 fn failed(logic: &Logic<'_>, words: &str) -> Ended {
@@ -174,9 +192,8 @@ fn timed(
     conn: &mut Connection,
     run: &Run,
     logic: &Logic<'_>,
-    by: Option<By>,
     values: Option<&Map<String, Json>>,
-    held: Held,
+    press: Press,
 ) -> Result<Json, Ended> {
     if run.clock.late(Default::default()).is_some() {
         return Err(too_slow(logic));
@@ -187,7 +204,7 @@ fn timed(
     run.clock
         .set_query_end(Some(before.map_or(own, |end| end.min(own))));
     run.running_logic(Some((logic.file.name, logic.function)));
-    let done = locked(conn, run, logic, by, values, held);
+    let done = locked(conn, run, logic, values, press);
     run.running_logic(None);
     run.clock.set_query_end(before);
     done
@@ -197,10 +214,10 @@ fn locked(
     conn: &mut Connection,
     run: &Run,
     logic: &Logic<'_>,
-    by: Option<By>,
     values: Option<&Map<String, Json>>,
-    held: Held,
+    press: Press,
 ) -> Result<Json, Ended> {
+    let by = press.by;
     let sql = |e: rusqlite::Error| Ended::Sql(e.into());
     // Action logic writes inside the press; without one, each write would be saved by itself.
     let action = by.is_some() && values.is_some();
@@ -216,7 +233,7 @@ fn locked(
     if by.is_none() {
         conn.execute_batch("PRAGMA query_only = ON").map_err(sql)?;
     }
-    let done = hosted(conn, run, logic, values, today, (by, held));
+    let done = hosted(conn, run, logic, values, today, press);
     if by.is_none() && !only {
         conn.execute_batch("PRAGMA query_only = OFF").map_err(sql)?;
     }
@@ -233,15 +250,14 @@ fn hosted(
     logic: &Logic<'_>,
     values: Option<&Map<String, Json>>,
     today: String,
-    (by, held): (Option<By>, Held),
+    press: Press,
 ) -> Result<Json, Ended> {
     let stand_in = Connection::open_in_memory().map_err(|e| Ended::Sql(e.into()))?;
     let over_memory: Rc<Cell<bool>> = Rc::default();
     let host = Rc::new(Host::new(
         std::mem::replace(conn, stand_in),
         run.clock.clone(),
-        by,
-        held,
+        press,
         today,
         over_memory.clone(),
     ));
