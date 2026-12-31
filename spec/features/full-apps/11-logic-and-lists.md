@@ -86,7 +86,7 @@ Status: met
 | `app.by` | `"person"` or `"agent"`, and `"screen"` in reading logic. Not the name |
 | `app.today` | Today as `2026-12-30`, the day that SQL's `date('now')` gives in this run |
 
-A text gives one statement, with values as `:name` from the object beside it, bound and never joined. A missing or an unknown name is an error. `true` and `false` are 1 and 0, and whole numbers beyond 2^53 come as text and may go back as text. Lists and objects as a value are stored as JSON text. `app.go` waits for FA-R289.
+A text gives one statement, with values as `:name` from the object beside it, bound and never joined. A missing or an unknown name is an error. `true` and `false` are 1 and 0, and whole numbers beyond 2^53 come as text and may go back as text. Lists and objects as a value are stored as JSON text.
 Proves: logic-in-javascript-is-an-action-like-any-other; logic-can-stop-a-press-and-nothing-changes; unit tests: vam-app `tests/logic.rs` `app_reads_writes_and_says_who_and_when`, `values_go_into_sql_and_come_back`, `a_call_with_wrong_sql_or_values_is_an_error_of_the_logic`
 Status: met
 

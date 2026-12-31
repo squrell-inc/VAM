@@ -132,7 +132,7 @@ pub(super) async fn request(
     let cwd = app_folder_in(&root, &ctx.page.path);
     let (request, wait) =
         small_app::request(&cwd, files.clone(), ask, has_data, GUEST_GRACE).map_err(not_greeted)?;
-    let may_move = may_move(&ctx.manifest, &files, &ctx.action);
+    let may_move = off_the_runtime(|| may_move(&ctx.manifest, &files, &ctx.action));
     let again = Again {
         files,
         has_data,

@@ -1,7 +1,7 @@
 //! The place of a press in an app with screens (full-apps FA-R258, FA-R259, FA-R266): the one
 //! that the press asks for, and the one that its answer may name.
 
-use serde_json::Value;
+use serde_json::{json, Value};
 use vam_spec::app_core::CorePart;
 use vam_spec::app_place::{self, At};
 
@@ -62,7 +62,7 @@ pub(super) fn answered(
         return Ok((false, None));
     }
     if may_move && core.went {
-        return Ok((false, Some(moved(routes, core.at.as_ref())?)));
+        return Ok((false, Some(moved(routes, asked, core.at.as_ref())?)));
     }
     let asked = asked.or(first.as_ref());
     let place = believed(routes, asked, core.at.as_ref())?;
@@ -70,12 +70,16 @@ pub(super) fn answered(
 }
 
 /// The place that `app.go` went to, as the machine names it (FA-R289): any that passes FA-R255
-/// for the version that ran. Its `menu` stays as the machine says, which may be none.
-fn moved(routes: &Value, told: Option<&At>) -> Result<Value, ()> {
+/// for the version that ran. Its `menu` and `back` are worked out here, never taken from the
+/// machine: from the place `asked` for, or as in FA-R255 without one.
+fn moved(routes: &Value, asked: Option<&At>, told: Option<&At>) -> Result<Value, ()> {
     let told = told.ok_or(())?;
-    let sent = serde_json::to_value(told).map_err(|_| ())?;
+    let sent = json!({"screen": &told.screen, "values": &told.values});
     let mut at = app_place::check(routes, &sent).map_err(|_| ())?;
-    at.menu.clone_from(&told.menu);
+    if let Some(asked) = asked {
+        at.menu.clone_from(&asked.menu);
+        at.back = at.screen != asked.screen;
+    }
     Ok(told_of(routes, &at))
 }
 
@@ -90,8 +94,6 @@ pub(crate) fn has_screens(store: &SqliteWorkflowStore, job: &CallJob, version: i
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
 
     /// FA-R266 for a press: another record, a place for an app without screens, a place that is
@@ -194,7 +196,6 @@ mod tests {
             at("person", json!({}), None),
             at("person", json!({"id": "seven"}), None),
             at("person", json!({"id": 7, "extra": 1}), None),
-            at("person", json!({"id": 7}), Some("person")),
         ] {
             assert!(
                 got(&core(Some(wrong.clone()), true), true).is_err(),
@@ -202,6 +203,21 @@ mod tests {
             );
         }
         assert!(got(&core(None, true), true).is_err());
+        // The machine's `menu` and `back` count for nothing.
+        let told = |asked: Option<&At>, to: At| {
+            let got = answered(&routes, asked, &core(Some(to), true), true, true);
+            let told = got.unwrap().1.unwrap();
+            (told["menu"].clone(), told["back"].clone())
+        };
+        let lying = || at("person", json!({"id": 7}), Some("person"));
+        assert_eq!(told(Some(&asked), lying()), (json!("people"), json!(true)));
+        assert_eq!(told(None, lying()), (Value::Null, json!(false)));
+        let people = || at("people", json!({}), None);
+        assert_eq!(
+            told(Some(&asked), people()),
+            (json!("people"), json!(false))
+        );
+        assert_eq!(told(None, people()), (json!("people"), json!(false)));
         assert!(answered(&json!({}), None, &core(Some(person), true), true, true).is_err());
     }
 }
