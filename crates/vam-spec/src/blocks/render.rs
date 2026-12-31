@@ -1958,7 +1958,7 @@ impl<'a> R<'a> {
         let words = confirm.map_or(Value::Null, |e| self.val(e, sc));
         // Null, a list and a group all read as the dash.
         let words = format::plain(&words);
-        if words == DASH || words.trim().is_empty() {
+        if words == DASH || ask::blank(&words) {
             self.loc.are_you_sure().to_string()
         } else {
             words
@@ -1992,6 +1992,11 @@ impl<'a> R<'a> {
         match question {
             Some(msg) => {
                 let id = format!("vam-c{}", self.next_id());
+                let yes = if ask::blank(label) {
+                    self.loc.yes_or_no(true)
+                } else {
+                    label
+                };
                 let button = fill(
                     t::CONFIRM,
                     &[
@@ -2003,6 +2008,7 @@ impl<'a> R<'a> {
                         ("label", t::t(label)),
                         ("message", t::t(&msg)),
                         ("cancel", t::t(self.loc.cancel())),
+                        ("yes", t::t(yes)),
                     ],
                 );
                 (button, "asks")

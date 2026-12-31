@@ -403,6 +403,17 @@ fn golden_apps_with_a_design_around_their_questions() {
         box = Dialog(\"Edit\", [Form(\"wipe\", [Input(\"title\", \"Which\")], confirm: \"Wipe these?\", \
         submit: \"Wipe\")])\n\
         list = RemoveList(data.items)\n";
+    // Labels and words that are too long for the question, and a field that must be filled in.
+    const LONG: &str = "root = Page(\"Snacks\", [word, mail, rows, need])\n\
+        word = Button(\"Drop-0123456789012345678901234567890123456789012345678901234567890123456789\", \
+        \"wipe\", values: {title: \"a\"}, confirm: \"Drop the long one?\")\n\
+        mail = Button(\"Remove christopher.montgomery-smith@international-example.com and all that was \
+        ever written about him, in every list, note and letter of this and of the last year\", \"wipe\", \
+        values: {title: \"b\"}, confirm: \"Remove him?\")\n\
+        rows = Table(data.items, [Col(\"Id\", item.id)], actions: [Button(\"Take\", \"remove\", \
+        values: {id: item.id}, confirm: item.title)])\n\
+        need = Form(\"wipe\", [Input(\"title\", \"Which\", required: true)], confirm: \"Wipe these?\", \
+        submit: \"Wipe\")\n";
     // No rule at all to speak of: what the others are compared with.
     const PLAIN: &str = ".hot { width: auto }\n";
     // Everything on the pieces and around them that a box inside the page would take over.
@@ -430,24 +441,29 @@ fn golden_apps_with_a_design_around_their_questions() {
     ]});
     let golden =
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../spec/page/blocks/golden");
-    for (name, css) in [
-        ("app-asks-plain", PLAIN),
-        ("app-asks", AROUND),
-        ("app-reaches", AWAY),
+    let words = format!("Take it? {}", "It is the last one. ".repeat(60));
+    let long = json!({"items": [{"id": 1, "title": words, "cost": 1, "stage": "new"}]});
+    for (name, page, css, data) in [
+        ("app-asks-plain", PAGE, PLAIN, &data),
+        ("app-asks", PAGE, AROUND, &data),
+        ("app-reaches", PAGE, AWAY, &data),
+        ("app-asks-long", LONG, "", &long),
     ] {
         // Its actions all ask, unlike those of the other tests here.
         let actions =
             "-- name: add (title: text) :ask\ninsert into snack (title) values (:title);\n\n\
             -- name: remove (id: integer) :ask\ndelete from snack where id = :id;\n\n\
             -- name: wipe (title: text) :ask\ndelete from snack where title = :title;\n";
-        let checked = checked(&[
-            ("app.blocks", PAGE),
+        let mut files = vec![
+            ("app.blocks", page),
             ("actions.sql", actions),
             ("parts/p.html", REMOVE),
-            ("design/app.css", css),
-        ])
-        .unwrap_or_else(|f| panic!("{name}: {f:?}"));
-        let drawn = self::page(&checked, &data).page;
+        ];
+        if !css.is_empty() {
+            files.push(("design/app.css", css));
+        }
+        let checked = checked(&files).unwrap_or_else(|f| panic!("{name}: {f:?}"));
+        let drawn = self::page(&checked, data).page;
         let body = &drawn.body;
         // A form that asks names its action only for a page script that asks by itself (FA-R320).
         assert!(!body.contains("data-vam-action=\"wipe\""), "{body}");

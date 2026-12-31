@@ -56,7 +56,7 @@
 /* What holds an open question has its box at once: no change of `display` waits. */
 :where(:has(.vam-b-confirm:popover-open)) { transition-behavior: normal !important; }
 .vam-b-confirm > .vam-b-confirm-text { display: block !important; margin: 0 0 var(--b-mid) !important; padding: 0 !important; }
-.vam-b-confirm > .vam-b-confirm-buttons { display: flex !important; flex-wrap: nowrap !important; justify-content: flex-end !important; align-items: stretch !important; gap: var(--b-sp) !important; margin: 0 !important; padding: 0 !important; }
+.vam-b-confirm > .vam-b-confirm-buttons { display: flex !important; flex-wrap: nowrap !important; justify-content: flex-end !important; align-items: stretch !important; gap: var(--b-sp) !important; }
 .vam-b-confirm > .vam-b-confirm-buttons > .vam-b-btn { display: inline-flex !important; position: static !important; box-sizing: border-box !important; min-height: 36px !important; margin: 0 !important; font-size: 0.875rem !important; line-height: 1.5 !important; visibility: visible !important; pointer-events: auto !important; }
 /* VAM's messages and marks are read in VAM's letters too: each inherited value is set here, so none comes from
  * the page around them. */
