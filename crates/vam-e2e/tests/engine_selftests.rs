@@ -1558,6 +1558,49 @@ fn firecracker_scenarios_preflight_a_vm_node() {
     assert_eq!(failed(&r), ("when.0".to_string(), Class::Env));
 }
 
+/// FA-R430 with made-up events: a running run whose calls cost 0.90 USD or have no known cost is
+/// stopped through the node, once; under that, and without the flag, it is left alone.
+#[test]
+fn a_run_past_the_cost_limit_is_stopped_through_the_node() {
+    let call = |model: &str, output: i64| {
+        let data = json!({"modelName": model, "promptTokens": 1000, "completionTokens": output});
+        ("vam.v1.inference.completed", json!({ "data": data }))
+    };
+    let sonnet = "anthropic/claude-sonnet-5.6";
+    for (limit, event, stops, why) in [
+        (Some(900_000), call(sonnet, 88_800), 0, None),
+        (Some(900_000), call(sonnet, 89_800), 1, Some("stop-run-usd")),
+        (
+            Some(900_000),
+            call("acme/unpriced", 1),
+            1,
+            Some("cost-missing"),
+        ),
+        (None, call(sonnet, 900_000), 0, None),
+    ] {
+        let fake = Fake::new();
+        fake.plan(Plan {
+            states: vec!["RUN_STATE_RUNNING"],
+            events: vec![event],
+            ..Default::default()
+        });
+        let mut e = make(&fake, fast(), Some("process"));
+        e.set_run_stop(limit);
+        let s = scen(&format!(
+            "when:\n  - chat: {{ text: \"e2e-step:a go\", budget: 600ms }}\n{ACTIVE}"
+        ));
+        go(&mut e, &s);
+        let sent = fake
+            .requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(m, p, _)| m == "POST" && p.ends_with("/stop"))
+            .count();
+        assert_eq!((sent, e.cost_stop()), (stops, why), "{limit:?}");
+    }
+}
+
 #[test]
 fn a_real_model_is_pinned_allowed_and_sees_no_step_marker() {
     let fake = Fake::new();

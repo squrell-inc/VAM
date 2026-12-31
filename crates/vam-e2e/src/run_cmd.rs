@@ -185,6 +185,10 @@ pub struct BenchOpts {
     pub profile: Option<String>,
     /// Stop starting trials once the run's cost passes this many micro-USD.
     pub max_usd_micro: Option<i64>,
+    /// `--stop-run-usd`: stop a running trial once its calls cost this many micro-USD.
+    pub stop_run_micro: Option<i64>,
+    /// `--reserve-usd`: start no trial unless this much of the cap is left.
+    pub reserve_micro: Option<i64>,
     /// `--grid` names: each trial also runs once per name with that one switch changed.
     pub grid: Vec<String>,
 }
@@ -1193,6 +1197,8 @@ pub fn run(o: RunOpts) -> i32 {
         _ => run_list.iter().map(|s| (*s, None, None)).collect(),
     };
     let cap = o.bench.as_ref().and_then(|b| b.max_usd_micro);
+    let reserve = o.bench.as_ref().and_then(|b| b.reserve_micro);
+    engine.set_run_stop(o.bench.as_ref().and_then(|b| b.stop_run_micro));
     let mut spent: i64 = 0;
     let mut stopped: Option<crate::bench::CapStop> = None;
     let mut trial_models: Vec<Option<String>> = Vec::new();
@@ -1200,6 +1206,12 @@ pub fn run(o: RunOpts) -> i32 {
     let mut trial_variants: Vec<(Option<String>, bool)> = Vec::new();
     for (s, trial, variant) in &work {
         let s: &&Scenario = s;
+        if let (Some(cap), Some(reserve), Some(_)) = (cap, reserve, trial) {
+            if let Err(stop) = crate::bench::reserve_check(spent, cap, reserve) {
+                stopped = Some(stop);
+                break;
+            }
+        }
         let trial_model = trial.as_ref().map(|(m, _)| m.clone());
         trial_models.push(trial_model.clone());
         trial_ids.push(trial.clone());
@@ -1262,7 +1274,11 @@ pub fn run(o: RunOpts) -> i32 {
         }
         // The cap: sum the trial's cost as the rows will, and start no further trial past it.
         if let (Some(cap), Some(_)) = (cap, trial) {
-            let c = crate::bench::cap_cost_micro(&res.measure());
+            // A run stopped for an unknown cost has one, whatever was read of it later.
+            let c = match engine.cost_stop() {
+                Some("cost-missing") => None,
+                _ => crate::bench::cap_cost_micro(&res.measure()),
+            };
             match crate::bench::cap_check(spent, c, cap) {
                 Ok(total) => spent = total,
                 Err(stop) => stopped = Some(stop),

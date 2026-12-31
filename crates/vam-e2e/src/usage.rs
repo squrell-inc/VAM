@@ -282,7 +282,9 @@ fn opt_int(v: &Value) -> Option<i64> {
 /// (`anthropic/claude-haiku-5.5`), the gateway entry. Its prices are never used here: a bench cost
 /// comes from `bench/prices.json` only (MS-R4).
 pub fn bench_entry(catalog: &ModelCatalog, model: &str) -> Option<ModelCatalogEntry> {
-    catalog.list_price_entry(model)
+    catalog
+        .list_price_entry(model)
+        .or_else(|| crate::bench::gateway_route(catalog, model))
 }
 
 /// The provider a bench model is served through (`anthropic`, `vercel`, `mock`, ...).
