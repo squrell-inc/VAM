@@ -522,6 +522,13 @@ R59, R60: 2.17. R61: 2.13, 2.18, 2.19. All 22 have an item. TA-2.1 has no requir
 - **Closed 2026-12-30** (the step now asks for `press`). `only-the-owner-manages-a-shared-app` stayed pending, red at `then.14`: it wants `versions.0.cause` `moved_in` after a press and then the share. The move adds no data version when there is a history, so the newest stays `press` (as `sharing-an-app-moves-it-and-keeps-its-data-and-history` shows). Everything else in it passes (tried with that one field left out). TA-R51 stays pending with it.
 - `GET /v1/pages/{id}` checks access once, before it draws. TA-R45 asks no second check for a read.
 
+## Phase 3 (VAM) breakdown
+
+The contract is `spec/features/team-apps/3-pins-of-shared-apps.md` (TA-R70 to TA-R74). One small pull request.
+
+- [x] W1, code: a colleague pins a shared app; two scenarios.
+- [x] W2, docs: `openapi.yaml` and its types, the spec changes, statuses, this tracker.
+
 ## Phase 6 breakdown
 
 Contract: `spec/features/team-apps/6-approvers-and-activity.md` (TA-R170 to R187), and TA-R48 of `2-levels.md`. Read in code at `f577ef1c`; line numbers are from that commit. `O/` = `crates/vam-orchestrator/src/`, `S/` = `crates/vam-spec/src/`.
@@ -756,4 +763,5 @@ R170, R175: W1. R174, R179, R180, R181, **R48**: W2. R176, R177, R178: W3. R171,
 | 2026-12-30 | 1 | W1 to W5: the 17 scenarios and the `place-of-app` step; an app's own place; the move on the first share; deleting, old saves and the old workspace; the refusals of a publish from the old folder and of a pin refresh; the papers. W6 (copies and restore) is left. Scoreboard: 15 of the new scenarios green, 2 pending (W6); fix cycles and wall time not recorded |
 | 2026-12-30 | 1 | W6: the mark of an app's own place in its list, the restore that makes the place again, the papers. Scoreboard: all 17 new scenarios green; fix cycles and wall time not recorded |
 | 2026-12-30 | 1 | Verified, with the last review points: the report of a restore for an app in its own place, the missing tests and the spec changes found in the build. Pull requests 632 and 635; waves 3 to 6 are in one pull request. Scoreboard: all 17 new scenarios green; fix cycles and wall time not recorded |
+| 2026-12-30 | 3 (VAM) | W1 and W2: pins of shared apps and the papers. Scoreboard: the 2 new scenarios are no longer pending and pass. Also passed: lib tests for pins, page_share, pin_refresh, pin_app, app_place (113); pin_refresh_api, pin_stored_call_api; vam-e2e check; 7 scenarios; openapi_yaml (16); sdk (25). Not run: CI, full workspace, microVM; fix cycles and wall time not recorded |
 | 2026-12-30 | 6 | W5, built before W3 and W4 (no code of theirs is needed): the values of presses of a shared app are kept with stored secrets and key shapes hidden, deleted after 90 days, with the data and with the app; `typedValuesNote`. The marketplaces' access keys are hidden too, not only `host_secrets`. TA-R182 to TA-R185 met by unit tests. Scoreboard: the three scenarios of W5 stop at the activity list (W6); 0 fix cycles of the code, wall time not recorded |
