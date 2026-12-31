@@ -21,6 +21,7 @@ use crate::users::LOCAL_USER_ID;
 use crate::whose_words::{Cause, Clear, NotCounted, Unchecked};
 
 mod ask;
+mod place;
 mod shared_apps;
 
 const CASH: &str = "apps/petty-cash";
@@ -1382,6 +1383,10 @@ fn the_longest_wait_is_under_what_the_machine_waits() {
     let press = Duration::from_secs(vam_spec::app_manifest::DEFAULT_CALL_MAX_SECS + 10);
     let around = Duration::from_secs(60);
     assert!(line + press + around < vam_runtime::pep::MAX_HOST_TOOL_TIMEOUT);
+    // A shared app (team-apps TA-R108): 15 s in the line from joining, then maybe the start of
+    // its machine, which waits this long for its guest, then the press.
+    let start = Duration::from_secs(10);
+    assert!(HEAD_WAIT + start + press + around < vam_runtime::pep::MAX_HOST_TOOL_TIMEOUT);
     // A question ends before a press next in line gives up (UA-R85), and before the longest press.
     assert!(vam_spec::app_ask::ASK_LIMIT < super::ask::MACHINE_WAIT);
     assert!(super::ask::MACHINE_WAIT < HEAD_WAIT);

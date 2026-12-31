@@ -6,8 +6,8 @@ use crate::page_share::{Audience, Level};
 use crate::users::UserRole;
 use crate::whose_words::{check_session, note_flagged};
 
-const MIRA: &str = "mira";
-const OMAR: &str = "omar";
+pub(super) const MIRA: &str = "mira";
+pub(super) const OMAR: &str = "omar";
 
 fn person(w: &World, id: &str) {
     w.store
@@ -16,7 +16,7 @@ fn person(w: &World, id: &str) {
 }
 
 /// A run of mira's in her own workspace.
-fn hers(rules: &[(&str, PermissionDecision)]) -> World {
+pub(super) fn hers(rules: &[(&str, PermissionDecision)]) -> World {
     let w = desk(rules);
     person(&w, MIRA);
     person(&w, OMAR);
@@ -25,7 +25,7 @@ fn hers(rules: &[(&str, PermissionDecision)]) -> World {
     w
 }
 
-fn crm_actions() -> Value {
+pub(super) fn crm_actions() -> Value {
     json!({
         "add": { "askFirst": false, "input": { "amount": { "type": "number" } } },
         "remove": { "askFirst": true, "input": { "row": { "type": "integer" } } }
@@ -33,7 +33,7 @@ fn crm_actions() -> Value {
 }
 
 /// An app of `owner` in its own place.
-fn placed(w: &World, owner: &str, folder: &str, title: &str, m: &Value) -> String {
+pub(super) fn placed(w: &World, owner: &str, folder: &str, title: &str, m: &Value) -> String {
     let place = crate::app_place::new_place_id();
     let id = publish_in(w, &place, owner, folder, title, m);
     let conn = w.store.connection.lock().unwrap();
@@ -41,7 +41,7 @@ fn placed(w: &World, owner: &str, folder: &str, title: &str, m: &Value) -> Strin
     id
 }
 
-fn give(w: &World, owner: &str, id: &str, level: Option<Level>) {
+pub(super) fn give(w: &World, owner: &str, id: &str, level: Option<Level>) {
     let to = Audience {
         audience: if level.is_some() { "users" } else { "owner" }.to_string(),
         org_level: None,
@@ -53,7 +53,7 @@ fn give(w: &World, owner: &str, id: &str, level: Option<Level>) {
 }
 
 /// An app of omar's that mira has `level` on.
-fn shared_with_her(w: &World, folder: &str, title: &str, level: Level) -> String {
+pub(super) fn shared_with_her(w: &World, folder: &str, title: &str, level: Level) -> String {
     let id = placed(w, OMAR, folder, title, &manifest(crm_actions()));
     give(w, OMAR, &id, Some(level));
     id
@@ -64,7 +64,7 @@ fn own_app(w: &World, folder: &str, title: &str) -> String {
     publish_in(w, &space(w), MIRA, folder, title, &m)
 }
 
-fn yes(w: &World, request_id: &str) {
+pub(super) fn yes(w: &World, request_id: &str) {
     let n = count(w, "SELECT total_changes()");
     w.store
         .decide_approval(
@@ -85,22 +85,22 @@ fn yes(w: &World, request_id: &str) {
         .expect("approve");
 }
 
-fn words(w: &World) -> Verdict {
+pub(super) fn words(w: &World) -> Verdict {
     check_session(&w.store, SESSION)
 }
 
-fn marked_with(page_id: &str) -> Verdict {
+pub(super) fn marked_with(page_id: &str) -> Verdict {
     Verdict::Paused(Cause::AppWords(Some(crate::whose_words::AppRef::of(
         page_id,
     ))))
 }
 
-fn is_clear(w: &World) -> bool {
+pub(super) fn is_clear(w: &World) -> bool {
     matches!(words(w), Verdict::Clear(_))
 }
 
 /// As a chat that read nothing yet.
-fn fresh(w: &World) {
+pub(super) fn fresh(w: &World) {
     sql(w, "DELETE FROM paused_marks WHERE kind = 'chat'", []);
     sql(w, "UPDATE paused_marks SET cause = ''", []);
     assert!(is_clear(w));
@@ -111,7 +111,7 @@ fn found(w: &World, name: &str) -> Result<String, Answer> {
     shared::find(&w.store, &place, name).map(|(page, _)| page.page_id)
 }
 
-fn to_press(app: &str, button: &str) -> Value {
+pub(super) fn to_press(app: &str, button: &str) -> Value {
     let values = if button == "add" {
         json!({ "amount": 1 })
     } else {
@@ -293,7 +293,7 @@ async fn each_kind_of_call_marks_the_chat_with_the_app() {
     let looked = shared_with_her(&w, "apps/look", "Look", Level::Look);
     let calls = [
         (json!({ "app": crm }), &crm),
-        // Until a press and a question can reach the app's place (TA-4.9, TA-4.10).
+        // No manager runs here, so neither reaches the app's place.
         (to_press(&crm, "add"), &crm),
         (json!({ "app": crm, "query": "SELECT 1" }), &crm),
         // A wrong button, a wrong value and a level that is too low.
@@ -313,7 +313,7 @@ async fn each_kind_of_call_marks_the_chat_with_the_app() {
     // The same press again gets its stored answer, and marks again.
     fresh(&w);
     let (again, _) = execute(&w, "c1", to_press(&crm, "add")).await;
-    assert!(again.contains("app_changed"), "{again}");
+    assert!(again.starts_with("machine_unavailable: "), "{again}");
     assert_eq!(words(&w), marked_with(&crm));
     // A second app in the same chat makes other people's words.
     call(&w, "c9", json!({ "app": looked })).await;

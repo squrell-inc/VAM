@@ -566,7 +566,7 @@ pub(crate) fn app_has_moved() -> Reply {
         409,
         "FailedPrecondition",
         "app_changed",
-        "the app is shared and lives in its own place now; an agent can't use it yet",
+        "the app is shared now and has moved, call again",
     )
 }
 

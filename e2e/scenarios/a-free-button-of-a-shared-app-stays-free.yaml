@@ -5,8 +5,7 @@ description: >
   After reading a shared app, its free button runs with no card. Its ask button shows one with the owner's name, and a free button of the member's own private app asks because of the shared app's words.
 tags: [apps]
 needs: process
-status: pending
-expectFail: { step: when.15, class: product }
+status: active
 given:
   - org-admin
   - agent-that-uses-apps

@@ -5,18 +5,33 @@
 //! The level is read from the store on every call by [`page_share::page_access`], the one gate,
 //! and kept nowhere. An app without a level reads as one that doesn't exist.
 
+use std::sync::Arc;
+use std::time::Instant;
+
 use rusqlite::{params, OptionalExtension};
 use serde_json::{json, Map, Value};
+use vam_spec::app_ask::Tables;
+use vam_spec::app_press::PressedBy;
 
 use super::answer::{self, Answer};
+use super::ask;
 use super::card::one_line;
+use super::press::{agent_name, own_machine, run_has_ended, too_many_presses, Call, RowGuard};
 use super::{
-    apps, folder, plain_path, published, refused, unavailable, Cleared, Place, Published,
-    MAX_LISTED,
+    apps, folder, not_changed, not_pressed, plain_path, published, refused, unavailable,
+    CheckedPress, Cleared, Place, Published, MAX_LISTED,
 };
-use crate::app_call::may_press;
+use crate::app_call::{
+    self, busy_reply, check_rate, data_before_a_start, data_in_the_session, ensure_session_for,
+    forward, let_in, may_press, refuse, CallContext, MayPress, SessionNeed, Target, OPEN_CAP,
+    RETRY_AFTER_SECS, SESSION_CAP,
+};
+use crate::app_queue::{queues, Busy, Turn};
+use crate::manager::SessionManager;
+use crate::page_calls::{CallRow, Reply};
 use crate::page_share::{self, Access, Caller, Level};
 use crate::pages::PageRow;
+use crate::session::ObservedState;
 use crate::whose_words::{AppRef, Cause, Verdict};
 use crate::workflow::SqliteWorkflowStore;
 
@@ -27,7 +42,7 @@ const MAX_OWNER_CHARS: usize = 80;
 /// Longest title of a shared app that is shown, in characters.
 const MAX_TITLE_CHARS: usize = 200;
 /// Why a reading of a shared app lists no tables.
-pub(super) const ASLEEP: &str = "the app's machine is asleep";
+const ASLEEP: &str = "the app's machine is asleep";
 
 /// Whose shared app it is, and what the person may do with it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -155,12 +170,11 @@ fn moved_from(
     Ok(None)
 }
 
+/// The one text for a wrong name, an app without a level and one whose level went away.
+const NO_SUCH_APP: &str = "there is no app of that name; call use_app with nothing to list them";
+
 fn not_found() -> Answer {
-    refused(
-        "app_not_found",
-        "there is no app of that name; call use_app with nothing to list them",
-    )
-    .into()
+    refused("app_not_found", NO_SUCH_APP).into()
 }
 
 /// Finds an app: among the workspace's by folder, the path of its `page.json` or its page id,
@@ -284,20 +298,354 @@ pub(super) fn list(own: &[PageRow], shared: &[(PageRow, Shared)]) -> Answer {
     }
 }
 
-// ---- may the person press (TA-R105) ---------------------------------------------------------
+// ---- may the person (TA-R105, TA-R107) ------------------------------------------------------
 
-/// The person's gate for a press in the app's place. Who has no level any more is told what a
-/// wrong name is told.
+fn no_such_app() -> Reply {
+    Reply::error(404, "NotFound", "app_not_found", NO_SUCH_APP)
+}
+
+/// The person's gate for the app now. Who has no level any more is told what a wrong name is
+/// told.
+fn level_now(
+    store: &SqliteWorkflowStore,
+    person: &str,
+    page: &PageRow,
+    need: Level,
+) -> Result<MayPress, Reply> {
+    may_press(store, page, person, need, |p| p.kind == "app").map_err(|reply| {
+        match reply.error_code() {
+            Some("page_not_found" | "owner_only") => no_such_app(),
+            _ => reply,
+        }
+    })
+}
+
+/// Before any card.
 pub(super) fn may_press_it(
     store: &SqliteWorkflowStore,
     place: &Place,
     page: &PageRow,
 ) -> Result<(), Answer> {
-    match may_press(store, page, &place.owner, Level::Use, |p| p.kind == "app") {
-        Ok(_) => Ok(()),
-        Err(reply) if reply.error_code() == Some("page_not_found") => Err(not_found()),
-        Err(reply) => Err(super::reply_fault(&reply).into()),
+    level_now(store, &place.owner, page, Level::Use)
+        .map(drop)
+        .map_err(|reply| super::reply_fault(&reply).into())
+}
+
+/// Before the stored answer of a call that was already made: a press needed "use" (TA-R107).
+pub(super) fn may_repeat(
+    store: &SqliteWorkflowStore,
+    place: &Place,
+    row: &CallRow,
+) -> Result<(), String> {
+    let allowed = match row.page_id.as_deref() {
+        Some(page_id) => let_in(store, page_id, &place.owner, Level::Use).map(drop),
+        None => Err(no_such_app()),
+    };
+    allowed.map_err(|reply| {
+        let fault = match reply.error_code() {
+            Some("page_not_found" | "owner_only") => no_such_app(),
+            _ => reply,
+        };
+        let fault = super::reply_fault(&fault);
+        // The first call may have reached the app.
+        if row.session_id.is_some() {
+            format!("{fault}; {}", answer::MAY_HAVE_SAVED)
+        } else {
+            not_pressed(fault)
+        }
+    })
+}
+
+/// Who asks, apart from the call, so that a task of its own can hold it.
+pub(super) struct Asker {
+    session_id: String,
+    run_id: String,
+    place: Place,
+}
+
+impl Asker {
+    pub(super) fn new(call: &Call<'_>, place: &Place) -> Self {
+        Asker {
+            session_id: call.session_id.to_string(),
+            run_id: call.run_id.to_string(),
+            place: place.clone(),
+        }
     }
+}
+
+/// What is asked again after any wait, in this order (TA-R107): the run goes on (in its own
+/// machine, never the app's), the person still has the level, and the app is the checked version
+/// in the checked place.
+pub(super) fn check_again(
+    store: &SqliteWorkflowStore,
+    asker: &Asker,
+    app: &Published,
+    need: Level,
+) -> Result<MayPress, Reply> {
+    own_machine(
+        store,
+        &asker.session_id,
+        &asker.run_id,
+        &asker.place.space_id,
+    )?;
+    let may = level_now(store, &asker.place.owner, &app.page, need)?;
+    match store.get_page_any_owner(&app.page.page_id) {
+        Ok(Some(now))
+            if now.current_version == app.page.current_version
+                && now.space_id == app.page.space_id =>
+        {
+            Ok(may)
+        }
+        Ok(Some(_)) => Err(Reply::error(
+            409,
+            "FailedPrecondition",
+            "app_changed",
+            "the app was published again since VAM checked this call, call again",
+        )),
+        Ok(None) => Err(no_such_app()),
+        Err(_) => Err(app_call::storage_unavailable()),
+    }
+}
+
+// ---- the app's place: its line and its machine (TA-R104, TA-R105, TA-R108) ------------------
+
+/// Why a call got no machine.
+enum NoMachine {
+    Busy(Busy),
+    No(Reply),
+}
+
+impl From<Reply> for NoMachine {
+    fn from(reply: Reply) -> Self {
+        NoMachine::No(reply)
+    }
+}
+
+/// The app's machine, in the call's turn.
+struct There {
+    turn: Turn,
+    target: Target,
+    may: MayPress,
+}
+
+/// Where no manager runs, no machine can be started.
+fn no_manager() -> Reply {
+    Reply::error(
+        503,
+        "Unavailable",
+        "machine_unavailable",
+        "the app's machine could not be started",
+    )
+}
+
+/// Waits in the line of the app's place as the person, then starts its machine if it sleeps,
+/// under `cap` places of the node. The run and the person are asked at the turn and again after
+/// the start. Runs in a task of its own: a start that is dropped half way leaves a session that
+/// never boots.
+async fn there(
+    store: &Arc<SqliteWorkflowStore>,
+    manager: &SessionManager,
+    asker: &Asker,
+    app: &Published,
+    need: Level,
+    cap: usize,
+    label: String,
+) -> Result<There, NoMachine> {
+    let space = &app.page.space_id;
+    let began = tokio::time::Instant::now();
+    let turn = tokio::select! {
+        turn = queues().place_turn(space, Some(&asker.place.owner), began) => {
+            turn.map_err(NoMachine::Busy)?
+        }
+        () = ask::run_ended(store, &asker.session_id) => return Err(run_has_ended().into()),
+    };
+    let may = check_again(store, asker, app, need)?;
+    let layout = super::layout();
+    data_before_a_start(store, &layout, &app.page, &app.manifest).await?;
+    let target = ensure_session_for(&SessionNeed {
+        store,
+        manager,
+        space_id: space,
+        owner: &may.owner,
+        agent: &may.agent,
+        label,
+        cap,
+    })
+    .await
+    .map_err(|reply| match reply.error_code() {
+        // A full node is no news to an agent about the app (TA-R104).
+        Some("node_full") => Reply::error(
+            503,
+            "Unavailable",
+            "machine_unavailable",
+            "this node is running its most sessions, try again soon",
+        )
+        .retry_after(RETRY_AFTER_SECS),
+        _ => reply,
+    })?;
+    // The start was a wait too.
+    let may = check_again(store, asker, app, need)?;
+    data_in_the_session(store, &layout, &app.page, &app.manifest, &target.session_id)?;
+    Ok(There { turn, target, may })
+}
+
+/// Presses in the app's own place, like a press of the person (TA-R105), and ends the row
+/// `call_id`. The whole press runs in a task of its own, so a dropped call leaves neither half a
+/// machine nor an open row, and a stopped run does not end a press that already runs.
+pub(super) async fn press(
+    store: &SqliteWorkflowStore,
+    call: &Call<'_>,
+    place: &Place,
+    press: CheckedPress,
+    call_id: &str,
+) {
+    // One count with the person's own presses in the app (TA-R108).
+    let counted = check_rate(
+        app_call::rate_limiter(),
+        &place.owner,
+        &press.app.page.page_id,
+        Instant::now(),
+    );
+    if let Err(reply) = counted {
+        refuse(store, call_id, too_many_presses(reply));
+        return;
+    }
+    let Some((store, manager)) = store.machines() else {
+        refuse(store, call_id, no_manager());
+        return;
+    };
+    let asker = Asker::new(call, place);
+    let call_id = call_id.to_string();
+    let task = tokio::spawn(async move {
+        let guard = RowGuard {
+            store: &store,
+            call_id,
+        };
+        press_there(&store, &manager, &asker, press, &guard.call_id).await;
+    });
+    if let Err(e) = task.await {
+        tracing::error!("a press of a shared app stopped unexpectedly: {e}");
+    }
+}
+
+async fn press_there(
+    store: &Arc<SqliteWorkflowStore>,
+    manager: &SessionManager,
+    asker: &Asker,
+    press: CheckedPress,
+    call_id: &str,
+) {
+    let got = there(
+        store,
+        manager,
+        asker,
+        &press.app,
+        Level::Use,
+        SESSION_CAP,
+        format!("app-call-{call_id}"),
+    )
+    .await;
+    let There { turn, target, may } = match got {
+        Ok(there) => there,
+        Err(why) => {
+            let reply = match why {
+                NoMachine::Busy(busy) => busy_reply(busy),
+                NoMachine::No(reply) => reply,
+            };
+            refuse(store, call_id, reply);
+            return;
+        }
+    };
+    let ctx = CallContext {
+        call_id: call_id.to_string(),
+        space_id: press.app.page.space_id.clone(),
+        owner: may.owner,
+        caller: may.caller,
+        agent: may.agent,
+        manifest: press.app.manifest,
+        action: press.button,
+        input: press.input,
+        started: Instant::now(),
+        by: PressedBy::Agent {
+            name: agent_name(store, &asker.place),
+        },
+        page: press.app.page,
+    };
+    forward(store, &ctx, &target).await;
+    drop(turn);
+}
+
+/// The turn and the machine for a question, which any level may ask (TA-R104): started if it
+/// sleeps, under the limits of an open. The error is what the agent is told.
+pub(super) async fn for_question(
+    store: &SqliteWorkflowStore,
+    call: &Call<'_>,
+    place: &Place,
+    app: &Published,
+) -> Result<(Turn, Target), String> {
+    let fault = |reply: &Reply| not_changed(super::reply_fault(reply));
+    let Some((store, manager)) = store.machines() else {
+        return Err(fault(&no_manager()));
+    };
+    let (asker, app) = (Asker::new(call, place), app.clone());
+    // Dropped with the call, this goes on until the machine is up, and then gives the turn back.
+    let task = tokio::spawn(async move {
+        let label = crate::spaces::mint_id("app-ask-");
+        let got = there(&store, &manager, &asker, &app, Level::Look, OPEN_CAP, label).await?;
+        // Nothing is saved after a look, also not what an earlier request left open.
+        store.app_data.take_back(&got.target.session_id);
+        Ok((got.turn, got.target))
+    });
+    match task.await {
+        Ok(Ok(got)) => Ok(got),
+        Ok(Err(NoMachine::Busy(_))) => Err(ask::busy()),
+        Ok(Err(NoMachine::No(reply))) => Err(fault(&reply)),
+        Err(e) => {
+            tracing::error!("a question of a shared app stopped unexpectedly: {e}");
+            Err(not_changed(unavailable()))
+        }
+    }
+}
+
+/// The machine of the app's place, if it is awake.
+fn awake(store: &SqliteWorkflowStore, space_id: &str) -> Option<Target> {
+    let live = store.live_session_on_workspace(space_id).ok()??;
+    let up = live.origin == "app" && live.state == ObservedState::Running;
+    up.then_some(Target {
+        session_id: live.session_id,
+        vm_id: live.vm_id,
+        cold_start: false,
+    })
+}
+
+/// The tables of a shared app for a reading, when its machine is awake; a reading starts none
+/// (TA-R103). `None` for an app without a data folder.
+pub(super) async fn tables(
+    store: &SqliteWorkflowStore,
+    call: &Call<'_>,
+    place: &Place,
+    app: &Published,
+) -> Option<Result<Tables, &'static str>> {
+    app.manifest.data_folder.as_ref()?;
+    let space = &app.page.space_id;
+    if awake(store, space).is_none() {
+        return Some(Err(ASLEEP));
+    }
+    let asker = Asker::new(call, place);
+    let started = Instant::now();
+    let listed = async {
+        let began = tokio::time::Instant::now();
+        let _turn = queues()
+            .place_turn(space, Some(&place.owner), began)
+            .await
+            .map_err(|_| ask::TABLES_BUSY)?;
+        // The reading says why, once this is back.
+        check_again(store, &asker, app, Level::Look).map_err(|_| ASLEEP)?;
+        let target = awake(store, space).ok_or(ASLEEP)?;
+        store.app_data.take_back(&target.session_id);
+        ask::list_tables(store, &target, app, started).await
+    };
+    Some(ask::within_the_tables_wait(listed).await)
 }
 
 // ---- other people's words (TA-R109, TA-R111) ------------------------------------------------
