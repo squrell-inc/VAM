@@ -258,6 +258,45 @@ fn a_part_that_can_not_be_filled_is_a_fault_or_an_empty_place() {
     );
 }
 
+/// FA-R322: in a round of rows that stand in for none, only a name that is not there is a fault.
+#[test]
+fn made_up_rows_tell_only_of_a_name_that_is_not_there() {
+    let round = |row: Value| {
+        let mut round = serde_json::Map::new();
+        round.insert("items".to_string(), json!([row]));
+        round.insert(TRIED_NAMES_ONLY.to_string(), json!(true));
+        round
+    };
+    let row = json!({"id": 1, "title": "2026-01-01", "cost": 1, "stage": "2026-01-01"});
+    let tried = |part: &str| {
+        let uses = "List(data.items, P(item))";
+        let files = [
+            ("app.blocks", format!("root = Page(\"T\", [{uses}])\n")),
+            ("parts/p.html", format!("<!-- P(r) -->\n{part}\n")),
+        ];
+        let files: Vec<(&str, &str)> = files.iter().map(|(n, t)| (*n, t.as_str())).collect();
+        let files = self::files(&files);
+        let app = crate::app_files::read(&files).unwrap_or_else(|f| panic!("{f:?}"));
+        let column = |name: &str| Column {
+            name: name.into(),
+            kind: String::new(),
+            note: None,
+        };
+        let items = ["id", "title", "cost", "stage"].map(column).to_vec();
+        let columns = BTreeMap::from([("items".to_string(), items)]);
+        let page = page_json(&app, &columns, 10);
+        page_faults_tried(&files, &app, &page, &[round(row.clone())])
+    };
+    let faults = tried("<p>{{ r.titel }}</p>").unwrap_err();
+    assert_eq!(faults.len(), 1, "{faults:?}");
+    assert_eq!(faults[0].file, "parts/p.html");
+    assert!(faults[0].wrong.starts_with(NOT_THERE), "{faults:?}");
+    // The right name passes, and so does what a made-up value only can't be used for.
+    for part in ["<p>{{ r.title }}</p>", "<p>{{ r.title + 1 }}</p>"] {
+        assert!(tried(part).is_ok(), "{part}");
+    }
+}
+
 /// Nothing of a part gets out of its box, also a loose row of a list in a row of a list.
 #[test]
 fn a_part_stays_in_its_box() {
@@ -305,6 +344,7 @@ fn a_part_on_a_screen_asks_and_moves() {
         drawn.body
     );
     assert_eq!(drawn.body.matches("class=\"vam-b-confirm\"").count(), 2);
+    assert!(drawn.css.contains("fill:currentColor"), "{}", drawn.css);
     assert!(
         drawn
             .css

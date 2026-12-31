@@ -19,7 +19,7 @@ changed_internal_messages:
   - "vam:app: `at` in look, press, prepare and trial; `at`, `gone`, `pages` and `picture` in the answer; `page_publish` checks every screen"
 new_dependencies: []
 changed_requirements: [FA-R2, FA-R3, FA-R5, FA-R6, FA-R7, FA-R16, FA-R43, FA-R46, FA-R60, FA-R151, FA-R152, AL-R210]
-id_range: FA10 uses FA-R240 to FA-R266 (FA-R267 to FA-R279 stay free)
+id_range: FA10 uses FA-R240 to FA-R267 (FA-R268 to FA-R279 stay free); FA-R267 was added after the build and is pending
 depends_on_specs:
   - full-apps/1-the-core.md, 2-publish-and-press.md, 3-tables-that-change.md, 6-open-and-wake.md
   - app-look/2-look-and-layout.md (AL-R210 to AL-R215)
@@ -189,6 +189,12 @@ Status: met
 Proves: unit tests (vam-spec the widget of an app with screens; the byte sizes of AL-R102 stay)
 Status: met
 
+### One look for every screen
+
+**FA-R267** WHEN an app with screens is drawn THE SYSTEM SHALL give every screen of one version the same `css`, `actions`, `assets`, `fonts`, `lang` and `format`: those of all its screens and the frame together, worked out from the published files and never from the data. A widget keeps only what the first screen needs. Reason: Squrell App swaps a screen in place only if these are equal (`LOOK_FIELDS` in its `src/pageframe/PageFrame.tsx`); else the page flashes and loads anew.
+Proves: every-screen-of-an-app-has-the-same-look
+Status: pending
+
 ### Allowed steps
 
 **FA-R263** WHEN `tables.sql` has a line `-- moves: deal.stage Lead > Offer | Lost, Offer > Won | Lost` THE SYSTEM SHALL let a press change that column only by a listed step or leave it as it is. A value with spaces stands in quotes. Any change that isn't listed is refused, also to or from an empty value and from a value that has no step, such as `Won`. A new row may start with any value, so an action that deletes a row and adds it again is not caught. When a change is refused, nothing of the press is saved, and the answer is 422 `app_error`, `appCode` `step_not_allowed`, with the message "stage can't change like this. Allowed: Lead to Offer or Lost, Offer to Won or Lost."
@@ -231,6 +237,7 @@ Status: met
 | an-old-page-can-not-press-a-button-that-now-asks | FA-R260 |
 | the-saved-picture-stays-the-first-screen | FA-R261 |
 | a-deal-can-not-skip-a-step | FA-R263 |
+| every-screen-of-an-app-has-the-same-look | FA-R267 |
 
 All run as process tests with the real core. On a real machine: FA8.
 
@@ -269,3 +276,4 @@ All run as process tests with the real core. On a real machine: FA8.
 | 2026-12-30 | FA-R151, FA-R152 | B | coordinator 2026-12-30T19:20Z | | The body may have `at`; the look is for one place (FA-R256) |
 | 2026-12-30 | AL-R210 | B | coordinator 2026-12-30T19:20Z | | In apps made of files `Nav` names routes, with 1 to 8 entries (FA-R244) |
 | 2026-12-30 | FA-R246 | A | told to the coordinator 2026-12-30 | | Clarifies how a menu entry differs from a `Go`: the value `menu`, a name that FA-R242 already keeps free (needed by FA15) |
+| 2026-12-31 | FA-R267 (new) | B | Roshan 2026-12-31T03:06Z, on a decision card | | Every screen of a version has the same look, so a move doesn't flash. Its own small pull request |

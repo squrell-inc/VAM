@@ -510,6 +510,43 @@ async fn the_page_is_drawn_from_the_files_and_its_fault_is_given() {
     assert_eq!(answer["presses"][0]["button"], "add");
 }
 
+/// FA-R289: the page check draws the first screen, so it gets no other screen's data.
+#[tokio::test]
+async fn a_press_that_leaves_the_first_screen_says_so_and_draws_nothing() {
+    let Some(mut app) = Small::new() else { return };
+    // A draw with the data of a press is a fault here.
+    app.app = app.app.with_reader(
+        "case \"$(cat)\" in\n*'\"other\":'*) echo '{\"fault\":\"drawn\"}';;\n*) echo '\"ok\"';;\nesac",
+    );
+    let at = json!({"screen": "person", "values": {"id": 7}, "menu": null, "back": false});
+    let went = json!({"ok": true, "result": {"message": "Added."}, "state": {"other": 1},
+        "core": {"at": at, "went": true}});
+    let long = json!({"ok": true, "result": {"message": "m".repeat(300)}, "state": {"other": 2},
+        "core": {"at": at, "went": true}});
+    let gone = json!({"ok": true, "result": {"message": "Deleted"}, "core": {"gone": true}});
+    app.marks(&[
+        ("check", CHECK),
+        ("prepare", START),
+        ("press:add", &went.to_string()),
+        ("press:refuse", &gone.to_string()),
+        ("press:busy", &long.to_string()),
+    ]);
+    let answer = app.call("copy", &["add", "refuse", "busy"]).await.unwrap();
+    let presses = &answer["presses"];
+    assert_eq!(
+        presses[0]["message"],
+        "Added. It opened the screen `person`"
+    );
+    assert_eq!(presses[1]["result"], "worked");
+    assert_eq!(presses[1]["message"], "Deleted. The record is not there");
+    let cut = presses[2]["message"].as_str().unwrap();
+    assert!(cut.ends_with(". It opened the screen `person`"), "{cut}");
+    for press in presses.as_array().unwrap() {
+        assert_eq!(press.get("page"), None, "{press}");
+    }
+    assert_eq!(answer["state"]["other"], 2);
+}
+
 #[tokio::test]
 async fn the_error_of_a_test_is_cut_as_a_whole() {
     let Some(app) = Small::new() else { return };

@@ -413,7 +413,7 @@ mod tests {
             "First drop views and triggers that use it, and make them again at the end, and the table's indexes.",
             // Not possible yet, and the example.
             "## Not possible yet",
-            "`screens/`, `parts/`, `logic/`, `design/`, `look.json`",
+            "`screens/`, `logic/`, `design/`, `look.json`",
             "## Example: to-do app",
         ] {
             let at = text[from..]

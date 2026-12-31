@@ -261,10 +261,18 @@ pub fn add(
             }
         };
     }
+    // Only what the place names runs at it (FA-R290), so that one failing function leaves the
+    // other screens working (FA-R292).
+    let readings = app
+        .readings
+        .iter()
+        .filter(|logic| place.is_none_or(|place| place.asks(app, &logic.name)));
     reading::within_place_time(run, || {
-        for logic in &app.readings {
+        for logic in readings {
             run.running(&logic.name);
-            let worked = match reading::work_out(conn, app, run, logic) {
+            // The route's values that it takes (FA-R291), with the page that was given.
+            let given = reading::values(logic, at.as_ref());
+            let worked = match reading::work_out(conn, app, run, logic, &given) {
                 Ok(worked) => worked,
                 Err(ended) => return Err(no_reading(logic, ended)),
             };
@@ -294,6 +302,7 @@ pub fn add(
             // Until there is a picture of the first screen, this data must not be saved as one.
             core.old_picture = at.as_ref().is_some_and(|at| !place::is_first(app, at));
             core.at = at;
+            core.went = place.is_some_and(|place| place.went);
         }
         // The exact size, of all that is printed.
         if json_size(&answer) <= MAX_ANSWER_BYTES {
@@ -317,9 +326,9 @@ fn no_reading(logic: &Reading, ended: Ended) -> NoData {
 }
 
 /// What one question gave.
-struct Asked {
+pub(crate) struct Asked {
     /// Not all of it when `bytes` is over the room that there was.
-    data: Value,
+    pub(crate) data: Value,
     more: bool,
     /// The page that was given, of a question with `:page`.
     page: Option<PageOf>,
@@ -346,6 +355,7 @@ fn step(
     columns: &[Column],
     (skip, take, count): (u64, u64, bool),
     room: usize,
+    keep_fitting: bool,
 ) -> rusqlite::Result<Taken> {
     let names: Vec<usize> = columns.iter().map(|c| json_size(&c.name)).collect();
     let mut rows = statement.raw_query();
@@ -373,7 +383,7 @@ fn step(
         }
         if taken.bytes <= room {
             taken.list.push(Value::Object(cells));
-        } else {
+        } else if !keep_fitting {
             taken.list.clear();
         }
         // A question of one row is not stepped on: a later row could fail it.
@@ -384,7 +394,34 @@ fn step(
     Ok(taken)
 }
 
-fn ask(
+/// The first `most` rows of a question, as many of them as `room` bytes hold: a list, or for a
+/// question of one row that row or null.
+pub(crate) fn first_rows(
+    conn: &Connection,
+    question: &Question,
+    values: &BTreeMap<String, Bound>,
+    most: u64,
+    room: usize,
+) -> rusqlite::Result<Option<Value>> {
+    let mut statement = conn.prepare(&question.sql.text)?;
+    let Ok(columns) = columns(&statement) else {
+        return Ok(None);
+    };
+    values::bind(&mut statement, values)?;
+    let most = match question.page {
+        Some(size) => most.min(size.into()),
+        None if question.many => most,
+        None => 1,
+    };
+    let mut list = step(&mut statement, &columns, (0, most, false), room, true)?.list;
+    Ok(Some(if question.many {
+        Value::Array(list)
+    } else {
+        list.pop().unwrap_or(Value::Null)
+    }))
+}
+
+pub(crate) fn ask(
     conn: &Connection,
     question: &Question,
     values: &BTreeMap<String, Bound>,
@@ -412,14 +449,26 @@ fn ask(
                 _ => 1,
             };
             let skip = |page: u64| (page - 1).saturating_mul(size);
-            let mut taken = step(&mut statement, &columns, (skip(asked), size, true), room)?;
+            let mut taken = step(
+                &mut statement,
+                &columns,
+                (skip(asked), size, true),
+                room,
+                false,
+            )?;
             let last = taken.seen.div_ceil(size).clamp(1, u32::MAX.into());
             let given = asked.min(last);
             if given != asked {
                 let mut values = values.clone();
                 values.insert("page".to_string(), Bound::Integer(given as i64));
                 values::bind(&mut statement, &values)?;
-                taken = step(&mut statement, &columns, (skip(given), size, true), room)?;
+                taken = step(
+                    &mut statement,
+                    &columns,
+                    (skip(given), size, true),
+                    room,
+                    false,
+                )?;
             }
             page = Some(PageOf {
                 page: given as u32,
@@ -434,7 +483,7 @@ fn ask(
             } else {
                 1
             };
-            step(&mut statement, &columns, (0, most, false), room)?
+            step(&mut statement, &columns, (0, most, false), room, false)?
         }
     };
     let Taken {
