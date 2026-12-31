@@ -211,8 +211,13 @@ impl<'a> Reached<'a> {
         self.value_text(named.map(|n| &n.value).or_else(|| call.pos.first())?)
     }
 
+    /// What the statement `name` says, when `root` leads to one.
+    pub(super) fn statement(&self, name: &str) -> Option<&'a Expr> {
+        self.stmts.get(name).copied()
+    }
+
     /// The text that `e` is, also through statements.
-    fn value_text(&self, mut e: &'a Expr) -> Option<&'a str> {
+    pub(super) fn value_text(&self, mut e: &'a Expr) -> Option<&'a str> {
         for _ in 0..64 {
             match &e.kind {
                 ExprKind::Ref(next) => e = self.stmts.get(next.as_str()).copied()?,
@@ -252,16 +257,18 @@ fn parts_of<'p>(reached: &Reached<'p>, parts: &'p Parts) -> impl Iterator<Item =
 }
 
 /// The rules of [`HOUSE_CSS`] for this page. `designed` when the app's design reads a house name.
-fn house_rules(program: &Program, parts: &Parts, designed: bool) -> Vec<Rule> {
+fn house_rules(programs: &[&Program], parts: &Parts, designed: bool) -> Vec<Rule> {
     static SHEET: OnceLock<Vec<Rule>> = OnceLock::new();
-    let names =
-        designed || parts_of(&Reached::of(program), parts).any(|html| html.contains(HOUSE_PREFIX));
-    let effects = effects_of(program, parts);
+    let names = designed
+        || programs
+            .iter()
+            .any(|p| parts_of(&Reached::of(p), parts).any(|html| html.contains(HOUSE_PREFIX)));
+    let effects: HashSet<&str> = programs.iter().flat_map(|p| effects_of(p, parts)).collect();
     if !names && effects.is_empty() {
         return Vec::new();
     }
     let may = |selector: &Selector| match EFFECTS.iter().find(|fx| selector.text.contains(*fx)) {
-        Some(fx) => effects.contains(fx),
+        Some(fx) => effects.contains(*fx),
         None => names,
     };
     let mut kept = keep(SHEET.get_or_init(|| parse(HOUSE_CSS)), &may);
@@ -273,24 +280,24 @@ fn house_rules(program: &Program, parts: &Parts, designed: bool) -> Vec<Rule> {
 pub(super) const HOUSE_PREFIX: &str = "--h-";
 
 /// The part of [`HOST_CSS`] that `program` can use, in the file's order, and what it needs of
-/// [`HOUSE_CSS`].
-pub(super) fn style_of(program: &Program, kind: Kind, parts: &Parts, designed: bool) -> String {
+/// [`HOUSE_CSS`]. With several programs, the screens of one app, what any of them can use
+/// (full-apps FA-R267).
+pub(super) fn style_of(programs: &[&Program], kind: Kind, parts: &Parts, designed: bool) -> String {
     static SHEET: OnceLock<Vec<Rule>> = OnceLock::new();
     let sheet = SHEET.get_or_init(|| parse(HOST_CSS));
-    let allowed = allowed(program, parts);
+    // `None` for all classes, as soon as one program borrows a look.
+    let allowed = programs.iter().try_fold(HashSet::new(), |mut all, p| {
+        all.extend(allowed(p, parts)?);
+        Some(all)
+    });
+    let calls: Vec<&Call> = programs.iter().flat_map(|p| Reached::of(p).calls).collect();
     // A page that borrows a look gets the whole style, but the value cards and the sizes of a
     // drawing are only for a chart, so their rules come with a chart alone (FA-R305).
-    let charted = Reached::of(program)
-        .calls
-        .iter()
-        .any(|c| c.name.ends_with("Chart"));
+    let charted = calls.iter().any(|c| c.name.ends_with("Chart"));
     // The same for moves and an app with screens, so other pages keep their style (FA-R243).
-    let screens = screened(program);
+    let screens = programs.iter().any(|p| screened(p));
     // And for the box of an HTML part, which other pages don't have.
-    let parted = Reached::of(program)
-        .calls
-        .iter()
-        .any(|c| parts.get(&c.name).is_some());
+    let parted = calls.iter().any(|c| parts.get(&c.name).is_some());
     let may = |selector: &Selector| {
         let moving = selector.classes.iter().any(|c| MOVES.contains(&c.as_str()));
         let launch = kind == Kind::App || !selector.text.contains(LAUNCH);
@@ -309,7 +316,7 @@ pub(super) fn style_of(program: &Program, kind: Kind, parts: &Parts, designed: b
     };
     let mut kept = keep(sheet, &may);
     // Before the helpers are dropped, as these read some.
-    kept.extend(house_rules(program, parts, designed));
+    kept.extend(house_rules(programs, parts, designed));
     drop_unread(&mut kept);
     let mut out = String::new();
     write(&kept, &mut out);

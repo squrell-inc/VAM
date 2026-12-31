@@ -52,6 +52,15 @@ pub fn check_app_screen(
     checked.map_err(|f| f.to_text())
 }
 
+/// Gives the screen `checked` the look of all `screens`, itself among them, each by its name and
+/// as [`check_app_screen`] gave it (full-apps FA-R267).
+pub fn share_look(checked: &mut Checked, screens: Vec<(String, Checked)>) {
+    checked.look = screens
+        .into_iter()
+        .map(|(name, screen)| (name, screen.program))
+        .collect();
+}
+
 /// Draws a checked app page with `data` (none is the empty state) and, when given, the app's own
 /// print style. The error is the fault's text.
 pub fn draw_app_page(

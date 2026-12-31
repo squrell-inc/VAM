@@ -285,14 +285,13 @@ async fn get_page(
                 OrchestratorError::StorageUnavailable
             })?
         };
-        let drawn = page_publish::read_app_rendered_guarded(
+        // A page read, and so a widget, shows the first screen (FA-R261).
+        let drawn = page_publish::read_app_widget_guarded(
             layout,
             space,
             hash,
             page.path.clone(),
             data,
-            // A page read, and so a widget, shows the first screen (FA-R261).
-            None,
             theme,
         )
         .await;

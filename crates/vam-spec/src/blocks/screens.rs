@@ -397,6 +397,7 @@ pub fn check_screen(
         parts,
         classes,
         house_names,
+        look: Vec::new(),
     };
     (Ok(checked), asking)
 }
