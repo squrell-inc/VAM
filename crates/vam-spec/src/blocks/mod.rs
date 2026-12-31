@@ -452,6 +452,20 @@ pub(crate) fn check_asking(
 }
 
 #[cfg(feature = "blocks")]
+/// The actions that a button or form of `program` asks the person about with `confirm`, under the
+/// `page.json` it came with. A program that does not parse has none.
+pub fn confirming_actions(program: &str, manifest: &Value) -> Vec<String> {
+    let (Ok(cat), Ok(prog)) = (catalog(), parse(program)) else {
+        return Vec::new();
+    };
+    let schema = manifest.get("schema").cloned();
+    let (kind, stmts) = (Kind::App, &prog.stmts);
+    let mut ck = check::Checker::new(stmts, cat, kind, Some(manifest), schema, None);
+    ck.run();
+    ck.confirming_actions
+}
+
+#[cfg(feature = "blocks")]
 /// What a drawing needs to know of the design: the classes it may write, and whether the page
 /// gets the house names. The ready effects need no design (full-apps FA-R341).
 pub(crate) fn design_of(
