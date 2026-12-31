@@ -124,15 +124,15 @@ Status: pending
 | `--h-fast`, `--h-slow`, `--h-ease` | Pace of motion |
 
 They are sent only with a page whose app uses them.
-Proves: a-design-follows-light-dark-and-the-company; Unproven (browser test: each name in the four sets of looks)
+Proves: a-design-follows-light-dark-and-the-company; unit tests: vam-spec `house_css_gives_the_house_names_under_the_looks_selectors`, `a_part_that_reads_a_house_name_gets_them`, `a_design_that_reads_a_house_name_gets_them`; Unproven (browser test: each name in the four sets of looks)
 Status: pending
 
 **FA-R338** THE SYSTEM SHALL make sure that `ink`, `quiet` and `deep` can be read on `ground`, `paper` and `soft`, and `on-main` on `main`, in every look (AL-R202). A rule that sets letters and ground to another pair is published with a warning that names it.
-Proves: a-design-follows-light-dark-and-the-company; Unproven (unit test: vam-spec each pair, a pair over an own name)
+Proves: a-design-follows-light-dark-and-the-company; unit tests: vam-spec `every_good_pair_can_be_read_in_vams_own_look`; Unproven (unit test: vam-spec the warning, a pair over an own name; browser test: each pair in every look)
 Status: pending
 
 **FA-R339** WHEN HTML parts have `style`, `fill` or `stroke` THE SYSTEM SHALL allow house names there, and in the other colour attributes of FA-R319, and hold `style` to all rules of FA-R335 and to the list of properties of FA-R319.
-Proves: Unproven (unit test: vam-spec `fill="red"`, `fill="var(--h-main)"`)
+Proves: unit tests: vam-page `a_part_takes_house_colours_and_no_other`
 Status: pending
 
 ### Motion
@@ -142,7 +142,7 @@ Proves: Unproven (unit test: vam-spec; browser test: open, press, update)
 Status: pending
 
 **FA-R341** THE SYSTEM SHALL give three ready effects for `class:`, also without a `design/`: `fx-rise` and `fx-draw` when a screen opens, `fx-lift` under the mouse. They are sent only when used.
-Proves: Unproven (unit test: vam-spec an app with one effect and no `design/`)
+Proves: unit tests: vam-spec `an_app_with_one_effect_and_no_design`; Unproven (browser test: open, hover, less motion)
 Status: pending
 
 **FA-R342** WHEN a person's device asks for less motion, or the company's `motion` is `none`, THE SYSTEM SHALL play none of an app's motion, and with `calm` only changes of colour and see-through. No rule of an app can win over this.
