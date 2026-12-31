@@ -2047,12 +2047,12 @@ The contract is `spec/features/full-apps/14-design.md` (approved); it wins. The 
 |---|---|---|
 | W0 | The six scenarios | [x] |
 | W1 | The app's colour: `look.json` and the admin's list (turns `an-app-has-its-own-colour-until-an-admin-says-no` green) | [x] |
-| W2 | Design files and class names | [ ] |
-| W3 | House names | [ ] |
-| W4 | Style checker | [ ] |
-| W5 | The question and the page | [ ] |
+| W2 | Design files and class names | [x] |
+| W3 | House names | [x] |
+| W4 | Style checker | [x] |
+| W5 | The question and the page | [x] |
 | W6 | Wiring (turns the other five green) | [x] |
-| W7 | Papers | [ ] |
+| W7 | Papers | [x] |
 
 ## Follow-ups
 
@@ -2222,3 +2222,4 @@ The contract is `spec/features/full-apps/14-design.md` (approved); it wins. The 
 | 2026-12-31 | FA13 W7, W8 | Publish, open and `try_app` take apps with own blocks and HTML parts (#655); the five scenarios are active. W8: `screens.md`, `AGENTS.md`, the texts of `page_publish` and of the sentence on limits, the app guide no longer calls `parts/` unavailable, follow-ups |
 | 2026-12-31 | FA13 | Verified, after a review's findings: a misspelled hole on a record screen is a fault at publish, and a part's SVG takes the text colour. Ran: fmt, `vam-spec` lib 1,124, `vam-app`, `vam-doc`, clippy 1.97.0 for `vam-spec` and `vam-app`, a musl debug build of `vam-doc`, the five scenarios (5 of 5 pass), a Chromium script for the question of an `:ask` action (Enter and a second submit button). Not run: WebKit, a microVM, the rest of the orchestrator's tests |
 | 2026-12-31 | FA14 W6 | Publish, `try_app` and every drawing check `design/` with the one checker and draw it; `design/print.css` is pinned as `printCss` and drawn as checked; a stored design that no longer passes is left out with a log line; with a design an `Html` block defines no `@counter-style`. The five pending FA14 scenarios active and green. Ran: fmt, check of the workspace, clippy for the touched crates (only lints of code not touched), the unit tests of the wave and 17 scenarios. Not run: the rest of the tests, a microVM, a browser; fix cycles 0 |
+| 2026-12-31 | FA14 W7 | `AGENTS.md`, `page_publish`'s text, `screens.md`; FA-R335 and R336 met. Browser tests of R334, R337, R338, R340 to R344 are not in the repo, so those stay pending; fix cycles 0 |

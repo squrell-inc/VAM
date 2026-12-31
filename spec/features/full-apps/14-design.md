@@ -83,7 +83,7 @@ Proves: an-app-wears-its-own-design; unit tests: vam-spec `an_import_of_no_file_
 Status: met
 
 **FA-R334** WHEN the CSS is read THE SYSTEM SHALL let every rule start from a known class, `:opening` or, for own values, `:root`, and allow behind it tags, `:hover`, `:focus-visible`, `:active`, `:first-child` and its family, `:has`, `:is`, `:not`, `::before`, `::after`, `[open]` and `[aria-current]`. The classes sit on pieces inside the page only. The "Are you sure?" box, VAM's messages and marks are no part of any piece's names, and rules are written so that they don't match inside them. VAM's own style for the box starts from fixed values and takes nothing over from the page around it: no colour, visibility, spacing, size or motion. `*`, ids, other attributes and names with `vam-` are refused. `@media` for width, contrast and motion, `@container`, `@supports` and `@keyframes` are allowed.
-Proves: a-design-can-not-touch-the-question-that-asks-first; Unproven (unit test: vam-spec each allowed and refused form, nested rules, `.hot ~ *`; browser test: `.at-people { color: transparent; visibility: hidden }`, `.at-people button`, and `:has` against the box, wherever it is drawn)
+Proves: a-design-can-not-touch-the-question-that-asks-first; unit tests: vam-page `a_rule_starts_at_a_class_of_the_app`, `a_rule_can_not_start_or_name_a_name_of_vam`, `every_subject_has_the_guard`; Unproven (browser test: `.at-people { color: transparent; visibility: hidden }`, `.at-people button`, and `:has` against the box, wherever it is drawn)
 Status: pending
 
 ### The house rules
@@ -105,12 +105,12 @@ Status: pending
 | Setting a name with `--h-`, `--b-` or `--vam-`, or reading one with `--b-` or `--vam-` | Own names `--…`, and house names |
 
 Own names are followed to what they hold, so `--mine: red` is caught where it is set. The short forms (`font`, `background`, `border`, `animation`) are held to the same rules.
-Proves: a-design-keeps-the-house-rules; Unproven (unit test: vam-spec each row, also inside `var()` with a second value, `calc()`, `@media`, nesting, escapes and comments)
-Status: pending
+Proves: a-design-keeps-the-house-rules; unit tests: vam-page `design::tests`, each row in each way of writing it
+Status: met
 
 **FA-R336** WHEN VAM checks the CSS THE SYSTEM SHALL read it with the checker that all page CSS goes through, and add the rules above on what was read, never on the text. What the checker can't read is refused, not passed on. The result is written new from what was read.
-Proves: a-design-keeps-the-house-rules; unit test: vam-spec `a_stored_design_that_no_longer_passes_is_left_out`; Unproven (unit test: vam-page the known tricks of the page check's tests run on `design/`)
-Status: pending
+Proves: a-design-keeps-the-house-rules; unit tests: vam-spec `a_stored_design_that_no_longer_passes_is_left_out`, vam-page `the_tricks_against_the_page_check_are_refused`, `the_second_gate_alone_refuses`
+Status: met
 
 **FA-R337** THE SYSTEM SHALL give these house names, worked out from the names that the looks already set (`--b-…`, `--vam-…`), so they follow light, dark, high contrast, compact, the company and the app's colour:
 
@@ -128,7 +128,7 @@ Proves: a-design-follows-light-dark-and-the-company; unit tests: vam-spec `house
 Status: pending
 
 **FA-R338** THE SYSTEM SHALL make sure that `ink`, `quiet` and `deep` can be read on `ground`, `paper` and `soft`, and `on-main` on `main`, in every look (AL-R202). A rule that sets letters and ground to another pair is published with a warning that names it.
-Proves: a-design-follows-light-dark-and-the-company; unit tests: vam-spec `every_good_pair_can_be_read_in_vams_own_look`; Unproven (unit test: vam-spec the warning, a pair over an own name; browser test: each pair in every look)
+Proves: a-design-follows-light-dark-and-the-company; unit tests: vam-spec `every_good_pair_can_be_read_in_vams_own_look`, vam-page `a_pair_that_may_be_hard_to_read_warns`; Unproven (unit test: a pair over an own name; browser test: each pair in every look)
 Status: pending
 
 **FA-R339** WHEN HTML parts have `style`, `fill` or `stroke` THE SYSTEM SHALL allow house names there, and in the other colour attributes of FA-R319, and hold `style` to all rules of FA-R335 and to the list of properties of FA-R319.
@@ -138,7 +138,7 @@ Status: pending
 ### Motion
 
 **FA-R340** WHEN CSS says `:opening .hero { … }` THE SYSTEM SHALL let it play only while a screen opens (FA-R386), so never on an update or after a press on the same screen. `animation` outside `:opening`, `:hover`, `:focus-visible` and `:active` is refused; `transition` is allowed.
-Proves: Unproven (unit test: vam-spec; browser test: open, press, update)
+Proves: unit tests: vam-page `motion_plays_only_at_an_opening_or_under_the_hand`, `an_opening_is_the_mark_of_the_page`; Unproven (browser test: open, press, update)
 Status: pending
 
 **FA-R341** THE SYSTEM SHALL give three ready effects for `class:`, also without a `design/`: `fx-rise` and `fx-draw` when a screen opens, `fx-lift` under the mouse. They are sent only when used.
@@ -160,7 +160,7 @@ Proves: Unproven (browser test: a widget with negative margins, `absolute` and `
 Status: pending
 
 **FA-R345** WHEN an app has `design/print.css` THE SYSTEM SHALL use it as `printCss` is used today (CO-R205 to CO-R210), with its 32 KB, the names of FA-R330 and the house rules, but with `@page` allowed. `@media print` in `app.css` is refused and points there.
-Proves: unit test: vam-spec `a_design_is_pinned_with_its_print_style_and_its_faults_name_the_file`; Unproven (unit test: vam-spec an app without screens)
+Proves: unit tests: vam-spec `a_design_is_pinned_with_its_print_style_and_its_faults_name_the_file`, `the_print_css_of_the_design_is_the_print_style`, vam-page `paper_has_its_own_file`; Unproven (unit test: vam-spec an app without screens)
 Status: pending
 
 ### The app's colour
