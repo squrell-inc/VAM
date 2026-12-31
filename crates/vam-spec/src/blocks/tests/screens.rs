@@ -1,10 +1,13 @@
 //! The check of an app with screens (full-apps FA-R243 to FA-R248, FA-R253).
 
+use super::render::PNG;
 use crate::app_ask::Column;
 use crate::app_core::MAX_FAULTS;
 use crate::app_files::{read, App, Files};
 use crate::app_place;
-use crate::blocks::{catalog, check_screen, render_at, CheckOptions, Checked, Kind, Theme};
+use crate::blocks::{
+    catalog, check_screen, render_at, share_look, CheckOptions, Checked, Kind, Theme,
+};
 use crate::small_app::{page_faults, page_json, warning_line};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -588,4 +591,204 @@ fn an_ask_action_on_a_screen_is_asked_first() {
     );
     let question = r#"<p class="vam-b-confirm-text">Are you sure?</p>"#;
     assert!(page.body.contains(question), "{}", page.body);
+}
+
+/// FA-R267: screens that use different pieces have one look, whatever the data is.
+#[test]
+fn every_screen_has_the_same_look() {
+    let mut files = club();
+    files.insert(
+        "screens/notes.blocks".into(),
+        r#"route notes() "Notes"
+screen = Column([chart, card, pop, logo, shown, add])
+chart = BarChart(data.notes, "body", ["id"])
+card = Card([Stat("a", 1), Badge("a"), Progress(1), Banner("a"), Avatar("Ada")], title: "c")
+pop = Dialog("Open", [KeyValue("a", 1)])
+logo = Image("img/logo.png", "Logo")
+shown = Html("<style>p { font-family: Georgia }</style><p>x</p>", when: data.notes)
+add = Form("note_add", [Input("body", "Note", required: true)], submit: "Add note")
+"#
+        .into(),
+    );
+    let app = read(&files).unwrap();
+    let manifest = page_json(&app, &columns(), 30);
+    let mut assets = super::render::Files::default();
+    assets.0.insert("img/logo.png".into(), PNG.to_vec());
+    let opts = CheckOptions {
+        kind: Kind::App,
+        files: Some(&assets),
+        app: Some(&app),
+        stored: false,
+    };
+    let checked = |name: &str| {
+        let screen = &files[&format!("screens/{name}.blocks")];
+        check_screen(&files["app.blocks"], screen, name, &manifest, &opts)
+            .0
+            .unwrap_or_else(|f| panic!("{:?}", f.issues))
+    };
+    let names = ["people", "person", "notes"];
+    let drawn = |name: &str, data: Value| {
+        let sent = match name {
+            "person" => json!({"screen": name, "values": {"id": 1}}),
+            _ => json!({"screen": name}),
+        };
+        let at = app_place::check(&manifest, &sent).unwrap();
+        let mut open = checked(name);
+        let all = names.iter().map(|n| (n.to_string(), checked(n)));
+        share_look(&mut open, all.collect());
+        render_at(&open, &data, Some(&at), &Theme::default(), &assets)
+            .unwrap_or_else(|i| panic!("{i:?}"))
+    };
+    let look = |p: &CleanPage| {
+        let assets = format!("{:?}", p.assets);
+        let lang = p.lang.clone();
+        (
+            p.css.clone(),
+            p.actions.clone(),
+            assets,
+            p.fonts.clone(),
+            lang,
+            p.format,
+        )
+    };
+    let empty = json!({"club": {"line": "x"}, "person": {"id": 1, "name": "A"}});
+    let mut full = people_data(1, 2);
+    full["person"] = empty["person"].clone();
+    full["notes"] = json!([{"id": 1, "body": "a"}]);
+    let first = drawn("people", full.clone());
+    assert!(first.css.len() <= 32 * 1024, "{}", first.css.len());
+    for piece in [".vam-b-pages", ".vam-b-card", ".vam-b-html-1"] {
+        assert!(first.css.contains(piece), "{piece}");
+    }
+    assert_eq!(
+        first.actions,
+        [
+            "back",
+            "go_notes",
+            "go_people",
+            "go_person",
+            "note_add",
+            "remove",
+            "rename"
+        ]
+    );
+    assert_eq!(first.assets.len(), 1);
+    assert_eq!(first.fonts, ["Georgia"]);
+    for name in names {
+        for data in [empty.clone(), full.clone()] {
+            let page = drawn(name, data);
+            assert_eq!(look(&page), look(&first), "{name}");
+            for action in page.body.split("data-vam-action=\"").skip(1) {
+                let action = action.split('"').next().unwrap_or_default();
+                assert!(first.actions.iter().any(|a| a == action), "{action}");
+            }
+        }
+    }
+    // A widget's drawing has its own screen's look alone.
+    let at = app_place::check(&manifest, &json!({"screen": "people"})).unwrap();
+    let own = render_at(
+        &checked("people"),
+        &full,
+        Some(&at),
+        &Theme::default(),
+        &assets,
+    )
+    .unwrap();
+    assert!(!own.css.contains(".vam-b-card") && own.assets.is_empty());
+}
+
+/// FA-R267: screens whose styles are over the cap only together publish, with a warning that
+/// says what is over.
+#[test]
+fn screens_too_big_together_warn() {
+    let mut files = club();
+    for name in ["ea", "eb", "ec"] {
+        let text = format!("route {name}() \"{name}\"\nscreen = Column([Text(\"x\")])\n");
+        files.insert(format!("screens/{name}.blocks"), text);
+    }
+    for name in ["people", "person", "notes", "ea", "eb", "ec"] {
+        let file = format!("screens/{name}.blocks");
+        let (mut names, mut more) = (String::new(), String::new());
+        for i in 0..20 {
+            let rules: String = (0..40)
+                .map(|r| format!("p.{name}{i}x{r}{{color:red;margin:1px}}"))
+                .collect();
+            names += &format!("{name}{i}, ");
+            more += &format!("\n{name}{i} = Html(\"<style>{rules}</style><p>x</p>\")");
+        }
+        let text = files[&file].replacen("Column([", &format!("Column([{names}"), 1) + &more + "\n";
+        files.insert(file, text);
+    }
+    let app = read(&files).unwrap();
+    let manifest = page_json(&app, &columns(), 30);
+    let checked =
+        crate::small_app::page_faults(&files, &app, &manifest).unwrap_or_else(|f| panic!("{f:?}"));
+    let said = crate::small_app::look_line(&checked).expect("a warning");
+    assert!(said.contains("too-large") || said.contains("CSS"), "{said}");
+    let plain = club();
+    let app = read(&plain).unwrap();
+    let checked = crate::small_app::page_faults(&plain, &app, &page_json(&app, &columns(), 30))
+        .unwrap_or_else(|f| panic!("{f:?}"));
+    assert_eq!(crate::small_app::look_line(&checked), None);
+}
+
+/// FA-R267 with FA14: each screen of a designed app sends the same style, with the design and
+/// the effects and house names that only some screen uses. A design names no font (FA-R333).
+#[test]
+fn every_screen_of_a_designed_app_has_the_same_look() {
+    let mut files = club();
+    files.insert(
+        "screens/notes.blocks".into(),
+        "route notes() \"Notes\"\nscreen = Column([note])\nnote = Text(\"hi\", class: \"hero fx-rise\")\n"
+            .into(),
+    );
+    files.insert(
+        "screens/more.blocks".into(),
+        "route more() \"More\"\nscreen = Column([Text(\"x\")])\n".into(),
+    );
+    files.insert(
+        "design/app.css".into(),
+        ".hero { color: var(--h-ink) }".into(),
+    );
+    let app = read(&files).unwrap();
+    let manifest = page_json(&app, &columns(), 30);
+    let design = crate::blocks::design::check(&files, &app)
+        .unwrap()
+        .expect("a design")
+        .design;
+    let opts = CheckOptions {
+        kind: Kind::App,
+        files: None,
+        app: Some(&app),
+        stored: false,
+    };
+    let checked = |name: &str| {
+        let screen = &files[&format!("screens/{name}.blocks")];
+        let mut checked = check_screen(&files["app.blocks"], screen, name, &manifest, &opts)
+            .0
+            .unwrap_or_else(|f| panic!("{:?}", f.issues));
+        checked.design = Some(design.clone());
+        checked
+    };
+    let names = ["more", "notes"];
+    let drawn = |name: &str| {
+        let at = app_place::check(&manifest, &json!({ "screen": name })).unwrap();
+        let mut open = checked(name);
+        let all = names.iter().map(|n| (n.to_string(), checked(n)));
+        share_look(&mut open, all.collect());
+        render_at(
+            &open,
+            &json!({"club": {"line": "x"}}),
+            Some(&at),
+            &Theme::default(),
+            &super::render::Files::default(),
+        )
+        .unwrap_or_else(|i| panic!("{i:?}"))
+    };
+    let (more, notes) = (drawn("more"), drawn("notes"));
+    assert_eq!(more.css, notes.css);
+    assert_eq!(more.fonts, notes.fonts);
+    for part in [".hero", ".fx-rise", "--h-ink:", ".vam-b-confirm"] {
+        assert!(more.css.contains(part), "{part}: {}", more.css);
+    }
 }

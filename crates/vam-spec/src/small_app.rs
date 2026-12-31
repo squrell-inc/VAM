@@ -672,6 +672,15 @@ pub fn drawn(checked: &Checked, data: &Value) -> Result<CleanPage, Vec<Fault>> {
     })
 }
 
+/// The warning of [`page_faults`] that a try shows too: the screens can't share one look
+/// (full-apps FA-R267).
+#[cfg(feature = "blocks")]
+pub fn look_line(checked: &Checked) -> Option<String> {
+    let mut all = checked.warnings.iter();
+    all.find(|w| w.message.starts_with(crate::blocks::LOOK_WARNING))
+        .map(warning_line)
+}
+
 /// A warning of [`page_faults`] as a publish shows it: `app.blocks, line 2: what. Fix.`
 #[cfg(feature = "blocks")]
 pub fn warning_line(warning: &Issue) -> String {
