@@ -1623,11 +1623,14 @@ pub(crate) mod tests {
     async fn a_cut_run_says_send_it_to_a_file() {
         let _ws = workspace_root_guard();
         let mut args = prost_types::Struct::default();
-        let (key, value) = text_arg("command", "head -c 12000000 /dev/zero | tr '\\0' x");
+        // Just past the 2 MiB cut: what is not read fits in the pipe, so the command ends by
+        // itself and the run does not wait for its time limit.
+        let (key, value) = text_arg("command", "head -c 2130000 /dev/zero | tr '\\0' x");
         args.fields.insert(key, value);
         let res = execute_tool_subprocess("run", Some(&args), Duration::from_secs(20), None)
             .await
             .unwrap();
+        assert_eq!(res.exit_code, 0, "{}", res.system_logs);
         let out = String::from_utf8(res.stdout).unwrap();
         assert!(out.ends_with(
             "x\n[Stdout truncated at limit. Send the output to a file, then read the part you need.]"

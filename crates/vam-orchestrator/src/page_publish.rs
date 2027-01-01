@@ -840,6 +840,14 @@ impl Trial {
     }
 }
 
+/// The time for the warnings of a publish. The tests run thousands at once on a small machine,
+/// where an unoptimised drawing of a long list takes more than the real limit.
+const DATA_BUDGET: Duration = if cfg!(test) {
+    Duration::from_secs(30)
+} else {
+    CHECK_BUDGET
+};
+
 /// The warnings of [`Trial::warnings`]. The drawing and the search for a limit have `budget`; when
 /// they fail or run out of it, there are none.
 async fn data_warnings(
@@ -1746,7 +1754,7 @@ async fn publish(
     let mut prepared = if args.kind == "card" {
         let mut read = read_with(layout, source, &args.path, blocks_job(&args.path)).await?;
         let from_data = match (read.value.trial.take(), judged_at) {
-            (Some(trial), Some(_)) => data_warnings(trial, read.files.clone(), CHECK_BUDGET).await,
+            (Some(trial), Some(_)) => data_warnings(trial, read.files.clone(), DATA_BUDGET).await,
             _ => Vec::new(),
         };
         prepare_blocks(read, judged_at, from_data)?
@@ -1774,7 +1782,7 @@ async fn publish(
         let mut read = read_with(layout, source, &args.path, app_job(&args.path)).await?;
         // A refresh of a pinned card hears nothing about its rows, so nothing is drawn for it.
         let from_data = match (read.value.trial.take(), judged_at) {
-            (Some(trial), Some(_)) => data_warnings(trial, read.files.clone(), CHECK_BUDGET).await,
+            (Some(trial), Some(_)) => data_warnings(trial, read.files.clone(), DATA_BUDGET).await,
             _ => Vec::new(),
         };
         prepare_app(read, judged_at, from_data)
