@@ -1,0 +1,11 @@
+{
+  "urn": "urn:vam:image:images.community.example/vam-fixture/pdf-tools-run",
+  "version": "1.0.0",
+  "description": "PDF tools, for the scenario that runs an agent on them",
+  "from": "vam/base:2",
+  "runtimes": [],
+  "vm": {
+    "minVcpu": 1,
+    "minMemory": 1024
+  }
+}

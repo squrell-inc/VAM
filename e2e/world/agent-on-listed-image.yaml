@@ -5,12 +5,12 @@ deferred: true
 body:
   spec:
     resourceId: { urn: "urn:vam:agent:local.vam.dev/e2e/{{name}}" }
-    displayName: Agent that names the vam-fixture/pdf-tools:1 image
-    description: Agent that names the vam-fixture/pdf-tools:1 image
+    displayName: Agent that names the vam-fixture/pdf-tools-run:1 image
+    description: Agent that names the vam-fixture/pdf-tools-run:1 image
     role: Tester
     systemInstructions: Use read_file and write_file when asked. Finish with task_complete.
     allowAnyPlaybook: true
-    imageRef: vam-fixture/pdf-tools:1
+    imageRef: vam-fixture/pdf-tools-run:1
     permissions:
       tools:
         default: deny

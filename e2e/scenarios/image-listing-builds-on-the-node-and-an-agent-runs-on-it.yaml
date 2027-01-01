@@ -11,13 +11,15 @@ given:
   - org-admin
   - agent-on-listed-image
 when:
-  - cli: { as: org-admin, args: [image, build, "{{root}}"], root: { from: marketplace-image/listings/pdf-tools/images/pdf-tools }, exit: ok }
+  # An image name of this scenario's own. Other scenarios build `pdf-tools`, and `ready` would then
+  # show their image while this build still ran; its admission changes the golden key mid-scenario.
+  - cli: { as: org-admin, args: [image, build, "{{root}}"], root: { from: image-recipes/pdf-tools-run/images/pdf-tools-run }, exit: ok }
   - expect:
       node:
         within: 20m
         fields:
-          status.images.name=vam-fixture/pdf-tools:1.state: ready
-  - cli: { as: org-admin, args: [image, release, vam-fixture/pdf-tools:1], root: { from: version/empty }, exit: ok }
+          status.images.name=vam-fixture/pdf-tools-run:1.state: ready
+  - cli: { as: org-admin, args: [image, release, vam-fixture/pdf-tools-run:1], root: { from: version/empty }, exit: ok }
   - put-draft: { piece: agent-on-listed-image, status: 200 }
   - release-agent: { piece: agent-on-listed-image, version: 1.0.0 }
   - chat: "e2e-step:first Hello"
