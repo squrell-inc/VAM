@@ -48,7 +48,7 @@ mock:
     reply:
       toolCall:
         name: view_page
-        args: {"path": "photo.png"}
+        args: {"path": "/mnt/drive9/workspace/photo.png"}
   - when: { step: look-text, afterTool: view_page }
     reply: { text: done }
   - when: { step: look-text }

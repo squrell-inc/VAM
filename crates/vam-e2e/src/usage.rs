@@ -98,6 +98,8 @@ pub struct Measure {
     /// Resamples made (`inference.completed` `data.resamples`). Each discarded the one invalid
     /// call the model made, so they are also counted in `invalid`; not counted as repairs.
     pub resamples: u64,
+    /// Thinking blocks the API said it dropped (`data.adapterNotes` `thinking_dropped:N`).
+    pub thinking_dropped: u64,
     /// Invalid calls after which the model went on to a later call that was not invalid.
     pub repairs: u64,
     pub loop_warnings: u64,
@@ -263,11 +265,11 @@ pub fn payload(ev: &Value) -> Value {
     }
 }
 
-fn event_is(ev: &Value, name: &str) -> bool {
+pub(crate) fn event_is(ev: &Value, name: &str) -> bool {
     crate::events::bare(ev["eventType"].as_str().unwrap_or_default()) == name
 }
 
-fn int(v: &Value) -> i64 {
+pub(crate) fn int(v: &Value) -> i64 {
     v.as_i64()
         .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
         .unwrap_or(0)
@@ -282,7 +284,9 @@ fn opt_int(v: &Value) -> Option<i64> {
 /// (`anthropic/claude-haiku-5.5`), the gateway entry. Its prices are never used here: a bench cost
 /// comes from `bench/prices.json` only (MS-R4).
 pub fn bench_entry(catalog: &ModelCatalog, model: &str) -> Option<ModelCatalogEntry> {
-    catalog.list_price_entry(model)
+    catalog
+        .list_price_entry(model)
+        .or_else(|| crate::bench::gateway_route(catalog, model))
 }
 
 /// The provider a bench model is served through (`anthropic`, `vercel`, `mock`, ...).
@@ -411,6 +415,17 @@ pub fn measure(runs: &[RunInput], wall_ms: u128) -> Measure {
             let resamples = int(&p["resamples"]).max(0) as u64;
             m.resamples += resamples;
             m.invalid += resamples;
+            m.thinking_dropped += p["adapterNotes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|n| {
+                    n.as_str()?
+                        .strip_prefix("thinking_dropped:")?
+                        .parse::<u64>()
+                        .ok()
+                })
+                .sum::<u64>();
             m.usage.prompt_tokens += pt;
             m.usage.completion_tokens += ct;
             if let Some(parts) = PromptSize::parse(&p["adapterNotes"]) {
@@ -593,6 +608,7 @@ mod tests {
             10,
         );
         assert_eq!(m.prompt.calls, 2);
+        assert_eq!(m.thinking_dropped, 1);
         let pc = m.prompt.per_call();
         assert_eq!(pc["systemBytes"], 100.0);
         assert_eq!(pc["toolsBytes"], 300.0);

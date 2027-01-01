@@ -85,6 +85,17 @@ if [ "$fc" -eq 1 ]; then
 elif [ -z "${VAM_E2E_SKIP_BUILD:-}" ]; then
   cargo build -q -p vam-orchestrator -p vam-runtime -p vam-doc -p vam-ask -p vam-cli -p vam-e2e -p vam-schedule -p vam-memory -p vam-web \
     --features vam-orchestrator/process-guest,vam-runtime/process-guest,vam-cli/upgrade-seam
+  # The core of apps made of files starts under locks that hide the shared libraries, so on Linux
+  # it is built static (full-apps FA-R42). With --target the flag reaches only its own build, in
+  # its own folder, and nothing else is built again.
+  if [ "$(uname -s)" = Linux ]; then
+    host="$(rustc -vV | sed -n 's/^host: //p')"
+    RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+crt-static" cargo build -q -p vam-app --target "$host"
+    vam_app="$target_dir/$host/debug/vam-app"
+  else
+    cargo build -q -p vam-app
+    vam_app="$target_dir/debug/vam-app"
+  fi
   # The fake-transport notification broker is built on its own and last: a build of the same
   # package without the feature would replace target/debug/vam-notify-broker.
   cargo build -q -p vam-notify --features fake-transport
@@ -95,6 +106,8 @@ elif [ -z "${VAM_E2E_SKIP_BUILD:-}" ]; then
   cp -f "$target_dir/debug/vam-doc" "$bin_dir/vam-doc"
   # The door to an app's data, found next to it too (agent-apps UA-R99).
   cp -f "$target_dir/debug/vam-ask" "$bin_dir/vam-ask"
+  # The core of apps made of files, the same way (full-apps FA-R18).
+  cp -f "$vam_app" "$bin_dir/vam-app"
   # view_page's page renderer and the pinned PDFium it loads, both found next to it (RA-R34).
   cp -f "$target_dir/debug/vam-doc-render" "$bin_dir/vam-doc-render"
   pdfium_arch="$(uname -m)"; [ "$pdfium_arch" = arm64 ] && pdfium_arch=aarch64

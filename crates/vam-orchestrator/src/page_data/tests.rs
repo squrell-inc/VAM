@@ -360,6 +360,67 @@ async fn unsaved_changes_become_a_version_before_going_back() {
     assert_eq!(rig.read("sess-next", A).unwrap(), b"one");
 }
 
+/// Team-apps TA-R54: each row of table C that a save, going back, deleting and a start reach.
+#[tokio::test]
+async fn each_change_to_the_data_raises_its_number_once() {
+    let rig = Rig::new();
+    let number = |rig: &Rig| rig.store.change_no(&rig.page).unwrap();
+    assert_eq!(rig.store.change_no("pg_none").unwrap(), 0);
+    // The rig's version 2 went into the history beside VAM: the number is the new row's.
+    assert_eq!(number(&rig), 1);
+    rig.start(S, None);
+    rig.write(S, A, b"three");
+    rig.press(S, None, &rig.page, "c1").await;
+    assert_eq!(number(&rig), 2);
+    // A press that changed nothing.
+    rig.press(S, None, &rig.page, "c2").await;
+    assert_eq!(number(&rig), 2);
+    // A change that no press saved is saved at the end of the machine.
+    rig.write(S, A, b"four");
+    rig.node.end(S, Disposition::Live);
+    assert_eq!(number(&rig), 3);
+
+    assert!(!rig.go_back(4).await.unwrap().changed);
+    assert_eq!(number(&rig), 3);
+    assert!(rig.go_back(1).await.unwrap().changed);
+    assert_eq!(number(&rig), 4);
+    rig.delete(RemovalKind::Data).await.unwrap();
+    assert_eq!(number(&rig), 5);
+    rig.delete(RemovalKind::Data).await.unwrap();
+    assert_eq!(number(&rig), 5);
+
+    rig.store.raise_every_change_no().unwrap();
+    assert_eq!(number(&rig), 6);
+}
+
+/// Team-apps TA-R54: VAM stopped between a change and its number. The start counts it.
+#[tokio::test]
+async fn a_stop_between_a_save_and_its_number_hides_nothing() {
+    let rig = Rig::new();
+    // As a stop leaves it: the history has a change and the number is the old one.
+    rig.node.add_version(&rig.page, &a_file(b"three"));
+    assert_eq!(rig.store.change_no(&rig.page).unwrap(), 1);
+    let cids = vam_core::CidAllocator::default();
+    crate::reconcile::run_startup_reconciliation(&rig.store, &cids, Some(vec![]), None).unwrap();
+    assert_eq!(rig.store.change_no(&rig.page).unwrap(), 2);
+}
+
+/// Team-apps TA-R54: a delete that was cut off raises the number in one of its two halves.
+#[tokio::test]
+async fn a_cut_off_delete_raises_the_number() {
+    for step in [Step::Marked, Step::Emptied] {
+        let rig = Rig::new();
+        let before = rig.store.change_no(&rig.page).unwrap();
+        rig.cut_off(RemovalKind::Data, step);
+        turn::finish_where_free(&rig.store, &rig.layout, &SpaceQueues::default()).unwrap();
+        assert_eq!(
+            rig.store.change_no(&rig.page).unwrap(),
+            before + 1,
+            "{step:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_failed_last_save_stops_the_first_try_only() {
     let rig = Rig::new();
@@ -977,6 +1038,21 @@ async fn a_cut_off_delete_is_finished_by_the_next_start() {
     }
 }
 
+/// What people typed is gone in the step that marks the delete (team-apps TA-R184).
+#[tokio::test]
+async fn a_cut_off_delete_has_already_dropped_the_typed_values() {
+    let rig = Rig::new();
+    let sql = |text: &str| {
+        let connection = rig.store.connection.lock().unwrap();
+        connection.execute(text, [&rig.page]).unwrap()
+    };
+    sql("INSERT INTO app_values VALUES ('c1', ?1, 'kept', '{}', 1)");
+    rig.cut_off(RemovalKind::Data, Step::Marked);
+    let gone = "UPDATE app_values SET state = state
+                WHERE page_id = ?1 AND state = 'gone' AND values_json IS NULL";
+    assert_eq!(sql(gone), 1);
+}
+
 #[tokio::test]
 async fn a_cut_off_delete_never_touches_newer_data() {
     // The app's own newer data: a machine that starts first finishes the delete.
@@ -1039,6 +1115,8 @@ async fn a_failed_delete_takes_its_mark_back() {
         let refused = rig.delete(kind).await;
         assert!(matches!(refused, Err(Refusal::NotSaved(_))), "{refused:?}");
         assert_eq!(rig.mark(), None);
+        // Its line in the activity list went with the mark (team-apps TA-R186).
+        assert_eq!(rig.count("SELECT COUNT(*) FROM app_events"), 0);
     }
     unblock_history(&rig);
     assert_eq!(rig.newest(&rig.page), a(b"two"));
@@ -1299,6 +1377,46 @@ async fn restore_and_delete_are_in_the_audit_log() {
     }
 }
 
+/// team-apps TA-R21: the records of an app in its own place name no workspace.
+#[tokio::test]
+async fn the_audit_log_names_no_apps_own_place() {
+    let rig = Rig::new();
+    let ledger = Arc::new(vam_telemetry::PartitionedAuditLedger::new());
+    rig.store.set_audit_ledger(ledger.clone());
+    let place = {
+        let conn = rig.store.connection.lock().unwrap();
+        let place = crate::app_place::new_place_id();
+        crate::app_place::make_place_in(&conn, &place, "alice", &rig.page).unwrap();
+        place
+    };
+    rig.sql("UPDATE pages SET space_id = ?1", &[&place]);
+    rig.sql("UPDATE data_sets SET space_id = ?1", &[&place]);
+    rig.go_back(1).await.unwrap();
+    let page = rig.page.clone();
+    let deleting = rig
+        .changes
+        .delete(page, place, RemovalKind::Data, alice())
+        .await;
+    deleting.unwrap();
+    let key = vam_telemetry::tenant::TenantContext::partition_key(
+        vam_telemetry::current_tenant_id().as_str(),
+        crate::workflow::IDENTITY_AUDIT_PARTITION,
+    );
+    let restored = serde_json::json!({
+        "pageId": rig.page, "folder": FOLDER, "asAdmin": false, "restoredFrom": 1, "version": 3,
+    });
+    let deleted = serde_json::json!({
+        "pageId": rig.page, "folder": FOLDER, "asAdmin": false, "newestBefore": 3, "version": 4,
+        "appDeleted": false,
+    });
+    let records = ledger.read_partition(&key);
+    assert_eq!(records.len(), 2);
+    for (record, facts) in records.iter().zip([restored, deleted]) {
+        let digest = vam_storage::sha256_hex(facts.to_string().as_bytes());
+        assert_eq!(record.payload_digest, digest, "{facts}");
+    }
+}
+
 /// A delete that is finished after a cut says the same as one in one go, and leaves no file.
 #[tokio::test]
 async fn a_delete_finished_later_leaves_nothing_and_is_recorded_whole() {
@@ -1399,4 +1517,22 @@ async fn a_done_delete_is_noted_for_the_copies_in_one_step() {
     unblock_history(&rig);
     let noted = "SELECT count(*) FROM data_copies WHERE removal IS NOT NULL";
     assert_eq!(rig.count(noted), 0);
+}
+
+/// Team-apps TA-R186: going back and deleting the data are in the app's activity, once each.
+#[tokio::test]
+async fn going_back_and_deleting_the_data_are_listed() {
+    let rig = Rig::new();
+    let listed = |kind: &str| {
+        rig.count(&format!(
+            "SELECT COUNT(*) FROM app_events WHERE kind = '{kind}'"
+        ))
+    };
+    rig.go_back(1).await.unwrap();
+    assert_eq!(listed("data_went_back"), 1);
+    // Nothing changes: nothing is listed.
+    assert!(!rig.go_back(3).await.unwrap().changed);
+    assert_eq!(listed("data_went_back"), 1);
+    rig.delete(RemovalKind::Data).await.unwrap();
+    assert_eq!(listed("data_deleted"), 1);
 }

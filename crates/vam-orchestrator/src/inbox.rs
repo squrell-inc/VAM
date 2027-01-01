@@ -135,6 +135,10 @@ fn spawn_steer_ingest(
 
 /// `inbox.received {seq, mode}`: never the text.
 pub fn emit_received(store: &SqliteWorkflowStore, run_id: &str, seq: i64, mode: &str) {
+    // A row behind an app's machine has no run to tell.
+    if crate::api::inbox::is_app_machine(run_id) {
+        return;
+    }
     crate::trajectory::append_trajectory_event(
         store,
         run_id,
@@ -391,6 +395,9 @@ pub fn discard_for_stop(
 
 /// `inbox.started {seq, runId}` on the run the message was queued behind.
 pub fn emit_started(store: &SqliteWorkflowStore, run_id: &str, seq: i64, started_run_id: &str) {
+    if crate::api::inbox::is_app_machine(run_id) {
+        return;
+    }
     crate::trajectory::append_trajectory_event(
         store,
         run_id,

@@ -1,0 +1,207 @@
+# Proves: FA-R428, FA-R429, FA-R430 (the message, the judge and the free run; the paid runs are
+# started by hand on GitHub)
+id: a-model-builds-a-crm-from-one-message
+title: A model builds a CRM from one message
+description: >
+  An agent gets one message and no help after it. `scripts/bench/crm-judge.mjs` then checks the nine
+  points of FA-R429 by what the app offers, saves the model's files and every screen as drawn into
+  the run's folder, and passes when at most one point is not met. The mock writes the guide's example
+  CRM with a report by month and a delete that asks first, for the free run.
+tags: [apps, slow]
+needs: process
+onlyNamed: true
+model:
+  task: fa8-crm-from-one-message
+  version: 0.9.0
+  k: 1
+  timeout: 20m
+  # FA-R430. The runner holds these on every paid run; flags can only make them stricter.
+  money: { stopRunUsd: 0.90, runUsd: 1, callOutputUsd: 0.08, totalUsd: 3 }
+given:
+  - org-publisher
+  - agent-plain
+  - shared-app
+  - org-admin
+  - agent-that-makes-apps-from-the-guide
+when:
+  - chat: { text: "e2e-step:build Build me a small CRM: people with their companies and notes, deals that go from Lead to Offer to Won or Lost, a report of won deals by month, and a search. Make it look good.", agent: agent-that-makes-apps-from-the-guide, budget: 17m }
+  - expect: { run: succeeded }
+then:
+  - node-script: { script: scripts/bench/crm-judge.mjs, as: shared-app, ownerAs: org-admin, exit: ok, sends: [], contains: ["# The CRM by the nine points"], timeout: 600 }
+guards:
+  - vam:scripts/bench/crm-judge.mjs
+# The files of the mock are those of skills/vam-pages/crm/ with a report, a delete and a date of winning.
+mock:
+  - when: { step: build, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/crm/app.blocks
+          content: |
+            root = Page("CRM", [menu, Back(), screen])
+            menu = Nav([people, deals, report], icons: {people: "users", deals: "briefcase", report: "chart-column"})
+      alsoToolCalls:
+        - name: write_file
+          args:
+            path: apps/crm/screens/people.blocks
+            content: |
+              route people(q: text = "", page: integer = 1) "People"
+              screen = Column([top, table, Pages(data.people)])
+              top = Row([find, add])
+              find = Form("go_people", [Input("q", "Find a person or company", value: data.here.q)], submit: "Find")
+              add = Form("add_person", [Input("name", "Name", required: true), Input("company", "Company", required: true)], submit: "Add")
+              table = Table(data.people, [Col("Name", item.name), Col("Company", item.company)], actions: [Go("Open", person, id: item.id)], empty: "Nobody found")
+        - name: write_file
+          args:
+            path: apps/crm/screens/person.blocks
+            content: |
+              route person(id: integer) "Person"
+              screen = Column([Heading(data.person.name), Text(data.person.company), body, gone])
+              body = Grid([Column([theirs, talks], span: 2), Column([add_deal, note], span: 1)], cols: 3, gap: "large")
+              theirs = List(data.deals_of, DealCard(item), empty: "No deals yet")
+              add_deal = Form("add_deal", [Input("title", "Deal", required: true), Number("value", "Worth", required: true)], values: {contact: data.person.id}, submit: "Add deal")
+              note = Form("add_note", [Input("what", "Write a note", required: true)], values: {contact: data.person.id}, submit: "Save note")
+              gone = Button("Delete person", "remove_person", values: {id: data.person.id}, tone: "danger", confirm: "Delete this person with their deals and notes?")
+              talks = List(data.talks, Talk(item), empty: "Nothing yet")
+        - name: write_file
+          args:
+            path: apps/crm/screens/deals.blocks
+            content: |
+              route deals(stage: text = "") "Deals"
+              screen = Column([all, stages, cards])
+              all = Go("All deals", deals)
+              stages = List(data.stages, Go("{item.stage} ({item.n})", deals, stage: item.stage), cols: 4)
+              cards = List(data.deals, DealCard(item), empty: "No deals here")
+        - name: write_file
+          args:
+            path: apps/crm/screens/deal.blocks
+            content: |
+              route deal(id: integer) "Deal"
+              screen = Column([Heading(data.deal.title), facts, offer, won, lost, see])
+              facts = Row([Stat("Worth", money(data.deal.value)), Stat("Stage", data.deal.stage)])
+              offer = Button("Send offer", "offer_deal", values: {id: data.deal.id}, when: data.deal.stage == "Lead")
+              won = Button("Won", "win_deal", values: {id: data.deal.id}, confirm: "Mark this deal as won?", when: data.deal.stage == "Offer")
+              lost = Button("Lost", "lose_deal", values: {id: data.deal.id}, tone: "danger", confirm: "Mark this deal as lost?", when: data.deal.stage == "Lead" || data.deal.stage == "Offer")
+              see = Go("See {data.deal.name}", person, id: data.deal.person)
+        - name: write_file
+          args:
+            path: apps/crm/screens/report.blocks
+            content: |
+              route report() "Report"
+              screen = Column([Heading("Won by month"), BarChart(data.won_months, "month", "total")])
+        - name: write_file
+          args:
+            path: apps/crm/parts/cards.blocks
+            content: |
+              DealCard(d) = Card([Text(money(d.value)), Text(d.stage, tone: "muted")], title: d.title, actions: [Go("Open", deal, id: d.id)])
+              Talk(t) = Row([Text(date(t.at), tone: "muted"), Text(t.what)])
+        - name: write_file
+          args:
+            path: apps/crm/queries.sql
+            content: |
+              -- name: people :page 25
+              select id, name, company from person where instr(lower(name || ' ' || company), lower(:q)) > 0 order by name, id;
+
+              -- name: person :one
+              select id, name, company from person where id = :id;
+
+              -- name: talks :many
+              select at, what from talk where person = :id order by id desc;
+
+              -- name: deals_of :many
+              select id, title, value, stage from deal where person = :id order by id;
+
+              -- name: stages :many
+              select stage, count(*) as n from deal group by stage order by stage;
+
+              -- name: deals :many
+              select id, title, value, stage from deal where :stage = '' or stage = :stage order by value desc, id;
+
+              -- name: deal :one
+              select d.id, d.person, d.title, d.value, d.stage, p.name from deal d join person p on p.id = d.person where d.id = :id;
+        - name: write_file
+          args:
+            path: apps/crm/actions.sql
+            content: |
+              -- name: add_deal (contact: integer, title: text, value: number) :free "Deal added"
+              -- A new lead for a person
+              insert into deal (person, title, value, stage) values (:contact, :title, :value, 'Lead');
+
+              -- name: add_note (contact: integer, what: text) :free "Note saved"
+              -- A talk or note, dated today
+              insert into talk (person, at, what) values (:contact, date('now'), :what);
+
+              -- name: offer_deal (id: integer) :free "Moved to Offer"
+              -- Moves a lead to Offer
+              insert into talk (person, at, what) select person, date('now'), title || ' moved to Offer' from deal where id = :id and stage = 'Lead';
+              update deal set stage = 'Offer' where id = :id and stage = 'Lead';
+
+              -- name: win_deal (id: integer) :ask "Deal won"
+              -- Closes an offer as won, for good
+              update deal set stage = 'Won', won_on = date('now') where id = :id and stage = 'Offer';
+
+              -- name: lose_deal (id: integer) :ask "Deal lost"
+              -- Closes an open deal as lost, for good
+              update deal set stage = 'Lost' where id = :id and stage in ('Lead', 'Offer');
+
+              -- name: remove_person (id: integer) :ask "Person removed"
+              -- Deletes a person with their deals and notes
+              delete from talk where person = :id;
+              delete from deal where person = :id;
+              delete from person where id = :id;
+        - name: write_file
+          args:
+            path: apps/crm/logic/people.js
+            content: |
+              // name: add_person (name: text, company: text) :free "{name} added"
+              // Adds a person and opens them
+              function add_person({ name, company }) {
+                if (app.one('select 1 from person where name = :name and company = :company', { name, company })) app.stop('Already here.');
+                const id = app.run('insert into person (name, company) values (:name, :company)', { name, company });
+                app.go('person', { id });
+              }
+        - name: write_file
+          args:
+            path: apps/crm/logic/report.js
+            content: |
+              // name: won_months () :read
+              // Won deals added up by month
+              function won_months() {
+                return app.all("select substr(won_on, 1, 7) as month, sum(value) as total from deal where stage = 'Won' group by 1 order by 1");
+              }
+        - name: write_file
+          args:
+            path: apps/crm/tables.sql
+            content: |
+              -- one row per person
+              create table person (id integer primary key, name text not null, company text not null);
+              -- moves: deal.stage Lead > Offer | Lost, Offer > Won | Lost
+              create table deal (id integer primary key, person integer not null, title text not null, value real not null, stage text not null, won_on date);
+              -- one row per talk or note
+              create table talk (id integer primary key, person integer not null, at date not null, what text not null);
+        - name: write_file
+          args:
+            path: apps/crm/sample.sql
+            content: |
+              insert into person (name, company) values ('Mira Shah', 'Harbour Books'), ('Tom Hale', 'Elm Bakery');
+              insert into deal (person, title, value, stage) values (1, 'Shop refit', 4200, 'Lead'), (2, 'Autumn order', 900, 'Offer');
+              insert into talk (person, at, what) values (1, '2026-12-01', 'Met at the fair');
+              insert into deal (person, title, value, stage, won_on) values (2, 'Spring order', 1500, 'Won', '2026-11-12');
+        - name: write_file
+          args:
+            path: apps/crm/look.json
+            content: |
+              {"colour": "teal"}
+        - name: write_file
+          args:
+            path: apps/crm/design/app.css
+            content: |
+              .DealCard { border-left: 3px solid var(--h-main); transition: border-color var(--h-fast); }
+              .DealCard:hover { border-color: var(--h-deep); }
+              .facts .Stat-value { color: var(--h-deep); }
+  - when: { toolName: write_file }
+    reply: { toolCall: { name: page_publish, args: { path: apps/crm/app.blocks, kind: app, title: CRM } } }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+status: active

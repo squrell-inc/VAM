@@ -165,8 +165,9 @@ fn propose_change_spec(chores: Chores) -> ToolSpec {
              `change` is one of {}; `target` is the connector id, secret binding, tool or \
              host the change is about; `reason` is at most {MAX_PROPOSAL_REASON_CHARS} \
              characters of plain text that the person sees labelled as your words. Nothing \
-             changes unless a person approves, and the answer says what happened. Propose \
-             only what a refusal told you is missing, once per target.",
+             changes unless a person approves, and the answer says what happened. Use it \
+             for a tool, site, secret or connection that you need and don't have, or that \
+             a refusal named, once per target.",
             PROPOSE_CHANGES.join(", ")
         ),
         &format!(
@@ -764,6 +765,20 @@ mod tests {
             &json!({"change": "ALLOW_HOST", "target": ""})
         )
         .is_err());
+    }
+
+    /// BA-R120: a missing thing is reason enough, without a refusal first.
+    #[test]
+    fn propose_change_covers_a_missing_tool() {
+        let text = propose_change_spec(Chores::default()).description;
+        assert!(
+            text.contains(
+                "Use it for a tool, site, secret or connection that you need and don't \
+                 have, or that a refusal named, once per target."
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("only what a refusal"), "{text}");
     }
 
     /// CH-R100, CH-R102: the host's input opens the new inputs, and nothing else does.

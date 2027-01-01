@@ -1205,3 +1205,76 @@ async fn create_snapshot_under_an_id_in_use_changes_nothing() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+#[tokio::test]
+async fn restore_needs_access_to_the_workspaces_agent() {
+    use vam_orchestrator::agent_access::{AccessMode, Visibility};
+
+    let rig = restore_rig();
+    let urn = "urn:vam:agent:restore-access";
+    let spec: vam_spec::v1::AgentSpec = vam_spec::encoding::json_to_proto(
+        "vam.v1.AgentSpec",
+        &serde_json::json!({"resourceId": {"urn": urn}, "displayName": "Restore access",
+            "description": "d", "role": "r", "systemInstructions": "i", "allowAnyPlaybook": true})
+        .to_string(),
+    )
+    .unwrap();
+    rig.store
+        .put_agent_released_with_owner(&spec, "alice")
+        .unwrap();
+    let policy = |visibility, mode| {
+        rig.store
+            .put_agent_access_policy(urn, visibility, mode, "alice")
+            .unwrap();
+    };
+    // Bob adds the agent, and keeps that access when it becomes restricted.
+    policy(Visibility::Org, AccessMode::Open);
+    let add = bearer_json(
+        "POST",
+        &format!("/v1/agents/{urn}/access"),
+        &rig.bob,
+        "add",
+        serde_json::json!({}),
+    );
+    let (status, body) = status_of(&rig, add).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    policy(Visibility::Restricted, AccessMode::Approval);
+
+    let space = rig
+        .store
+        .create_space("bob", Some(urn), "agent-space", "api", None)
+        .unwrap()
+        .space_id;
+    let bound = bob_snapshot(&rig, &space, "bound").await;
+    let unbound = bob_snapshot(&rig, "bob--ws", "unbound").await;
+
+    let id = unique_id("with-access");
+    let (status, body) = restore(&rig, &rig.bob, &bound, &id).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    rig.manager.terminate_session(id).await.unwrap();
+
+    rig.store
+        .revoke_access(urn, "bob", "alice", Some("ended"))
+        .unwrap();
+    let create = bearer_json(
+        "POST",
+        "/v1/sessions",
+        &rig.bob,
+        "create-without-access",
+        serde_json::json!({"workspaceId": space}),
+    );
+    let refused = status_of(&rig, create).await;
+    assert_ne!(refused.0, StatusCode::OK, "{}", refused.1);
+
+    let id = unique_id("without-access");
+    assert_eq!(restore(&rig, &rig.bob, &bound, &id).await, refused);
+    assert!(
+        rig.store.load_session(&id).is_err(),
+        "no session row for {id}"
+    );
+
+    let id = unique_id("no-agent");
+    let (status, body) = restore(&rig, &rig.bob, &unbound, &id).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    rig.manager.terminate_session(id).await.unwrap();
+}

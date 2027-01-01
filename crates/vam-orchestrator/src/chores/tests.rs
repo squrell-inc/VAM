@@ -927,6 +927,10 @@ fn the_card_says_whose_words() {
             Verdict::Paused(Cause::Others),
             "Someone else's words are in this chat.",
         ),
+        (
+            Verdict::Paused(Cause::AppWords(None)),
+            "Someone else's words are in this chat.",
+        ),
         (Verdict::CouldNotCheck(Unchecked::Store), unchecked),
         (Verdict::NotCounted(NotCounted::StoredCall), unchecked),
     ] {

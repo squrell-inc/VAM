@@ -133,11 +133,12 @@ fn the_helpers_are_set_in_one_place() {
                 ),
                 _ => {}
             }
-            // Every other helper is one of the first rule; the tone and the series follow a piece.
+            // Every other helper is one of the first rule; the tone, the series and the sizes of a
+            // chart follow a piece.
             for used in value.split("var(").skip(1) {
                 let used = used.split([',', ')']).next().unwrap().trim();
                 assert!(
-                    set.contains(used) || ["--b-tone", "--b-s"].contains(&used),
+                    set.contains(used) || ["--b-tone", "--b-s", "--b-w", "--b-k"].contains(&used),
                     "{used} is not set: {at}"
                 );
             }
@@ -321,9 +322,12 @@ fn the_style_uses_only_known_features() {
         ":not",
         // Safari 15.4 and Chrome 105.
         ":has",
+        // Safari 14 and Chrome 88.
+        ":where",
         ":first-child",
         ":last-child",
         ":nth-child",
+        ":nth-of-type",
         ":checked",
         ":hover",
         ":active",
@@ -462,7 +466,9 @@ fn movement_is_only_for_screens() {
             ]
             .iter()
             .any(|p| name.starts_with(p));
-            if moves {
+            // A value card's size in a small box, which stands still.
+            let sized = rule.selector.ends_with(".vam-b-tip > *");
+            if moves && !sized {
                 n += 1;
                 assert!(
                     rule.head.starts_with("@media screen")

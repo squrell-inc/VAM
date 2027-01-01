@@ -2,7 +2,7 @@
 
 use super::render::{go_with, theme, Files};
 use super::*;
-use crate::blocks::style::{classes, flat, option_classes, SHARED};
+use crate::blocks::style::{classes, flat, option_classes, PART, SHARED};
 use crate::blocks::{catalog, HOST_CSS};
 use std::collections::HashSet;
 use vam_page::CleanPage;
@@ -284,7 +284,7 @@ fn no_matching_rule_is_left_out() {
 /// piece or class can't be forgotten.
 #[test]
 fn the_table_knows_every_piece_and_every_class() {
-    let mut known: HashSet<&str> = SHARED.iter().copied().collect();
+    let mut known: HashSet<&str> = SHARED.iter().chain(PART).copied().collect();
     let cat = catalog().unwrap();
     for c in &cat.components {
         for option in cat.common.iter().chain(&c.props) {
@@ -298,8 +298,10 @@ fn the_table_knows_every_piece_and_every_class() {
             assert!(known.contains(class.as_str()), "no piece brings {class}");
         }
     }
-    let tried: HashSet<&str> = PIECES.iter().map(|(name, _)| *name).collect();
-    for c in catalog().unwrap().components.iter().filter(|c| c.painted) {
+    let mut tried: HashSet<&str> = PIECES.iter().map(|(name, _)| *name).collect();
+    // These need an app with screens: `screens.rs` draws them.
+    tried.extend(["Go", "Back", "Pages"]);
+    for c in cat.components.iter().filter(|c| c.painted) {
         let field = ["Input", "Number", "Date", "Select", "Toggle"].contains(&c.name.as_str());
         assert!(field || tried.contains(c.name.as_str()), "{}", c.name);
     }
@@ -339,7 +341,8 @@ fn the_style_stays_small() {
     }
     let page = std::fs::read_to_string(blocks_dir().join("golden/card-small.page.json")).unwrap();
     let page: CleanPage = serde_json::from_str(&page).unwrap();
-    small("card-small", &page.css);
+    // It has a chart, which may bring 2 KB more for its value cards (FA-R305).
+    assert!(page.css.len() <= 10 * KIB, "card-small: {}", page.css.len());
     // Every piece on one page.
     let all: Vec<String> = PIECES
         .iter()

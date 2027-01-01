@@ -168,7 +168,8 @@ async fn send(
 /// The request to send, or `None` when any condition of MEI-R3 does not hold or any read fails.
 /// Nothing here comes from the model, a tool result, a hook or the thread log: the person, the
 /// agent and the thread are the host stamp's, the text is the person's own words in the stored
-/// `prompt` input, the time is the run's own `created_at`.
+/// `prompt` input, the time is when it was sent: the run's own `created_at`, or for steers that
+/// became the run the time of the first of them.
 fn build_request(
     store: &SqliteWorkflowStore,
     run_id: &str,
@@ -179,12 +180,18 @@ fn build_request(
     // whose default text is not something the person said.
     let inputs = crate::api::run_spec_inputs_from_store(store, run_id);
     let text = crate::api::extract_prompt_from_inputs(inputs.as_ref());
-    // Without a frame VAM put in front (TM-R510).
+    // Without what VAM and the app put around it (TM-R510, ME-R402).
     let text = own_words(store, run_id, Text::Stored, &text)?;
     if text.trim().is_empty() {
         return None;
     }
-    let said_at = said_at(store.run_created_at(run_id).ok().flatten()?)?;
+    // Steers that missed their task became this run when it ended, maybe after their list was
+    // deleted, so the time of the run is not theirs (ME-R516).
+    let sent = match store.first_joined_steer_at(run_id).ok()? {
+        Some(first) => first,
+        None => store.run_created_at(run_id).ok().flatten()?,
+    };
+    let said_at = said_at(sent)?;
     Some(ingest_request(
         run_id,
         session_id,
@@ -196,14 +203,15 @@ fn build_request(
 }
 
 /// The request for one delivered steer, or `None` (TB-R18, TB-R19). The text is the stored
-/// row's, as typed.
+/// row's, without what the app put in front of the typed words (ME-R402).
 fn build_steer_request(
     store: &SqliteWorkflowStore,
     run_id: &str,
     session_id: &str,
     steer: &crate::inbox_store::DeliveredSteer,
 ) -> Option<vam_spec::v1::InvokeRequest> {
-    if steer.text.trim().is_empty() {
+    let text = crate::own_words::without_app_front(&steer.text);
+    if text.trim().is_empty() {
         return None;
     }
     let caller = gated_caller(store, run_id, session_id)?;
@@ -216,14 +224,15 @@ fn build_steer_request(
         run_id,
         session_id,
         caller,
-        &steer.text,
+        text,
         &said_at,
         steer_idempotency_key(run_id, steer.seq),
     ))
 }
 
-/// Every MEI-R3 gate, and the host stamp; `None` when one fails or any read fails.
-fn gated_caller(
+/// Every MEI-R3 gate, and the host stamp; `None` when one fails or any read fails. The search of
+/// ME-R401 has the same gates (`suggested_memories`).
+pub(crate) fn gated_caller(
     store: &SqliteWorkflowStore,
     run_id: &str,
     session_id: &str,
@@ -581,6 +590,43 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn memory_gets_typed_words_only() {
+        for (run, (message, typed)) in crate::own_words::APP_MESSAGES.iter().enumerate() {
+            let (store, seen, _dir) = kept();
+            let run = format!("run-{run}");
+            add_run(&store, &run, None, message);
+            after_terminal(&store, &run, SESSION).await;
+            let texts: Vec<_> = sent(&seen)
+                .iter()
+                .map(|r| r.args.as_ref().unwrap().fields["text"].kind.clone())
+                .collect();
+            let expected: Vec<_> = (!typed.is_empty())
+                .then(|| Some(Kind::StringValue((*typed).into())))
+                .into_iter()
+                .collect();
+            assert_eq!(texts, expected, "{message}");
+            assert_eq!(events(&store).len(), expected.len(), "{message}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_steer_with_a_file_is_kept_without_it() {
+        let (store, seen, _dir) = kept();
+        add_run(&store, RUN, None, WORDS);
+        let [with_words, .., files_only] = crate::own_words::APP_MESSAGES;
+        add_steer(&store, "u1", files_only.0, None);
+        let seq = add_steer(&store, "u1", with_words.0, None);
+        ack_and_ingest(&store, seq).await;
+        let calls = sent(&seen);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0].args.as_ref().unwrap().fields["text"].kind,
+            Some(Kind::StringValue(with_words.1.into()))
+        );
+        assert_eq!(steer_events(&store).len(), 1);
+    }
+
+    #[tokio::test]
     async fn memory_gets_no_words_put_in_front() {
         let (store, seen, _dir) = kept();
         let made = store.create_space("u1", Some(ASSISTANT), "Work", "api", None);
@@ -685,15 +731,6 @@ mod tests {
                 .collect();
             assert_eq!(texts, remembered.into_iter().collect::<Vec<_>>(), "{run}");
         }
-
-        // What the agent got: the question is cut there too, and only at the start.
-        let given =
-            |run: &str, text: &str| own_words(&store, run, Text::Given, text).map(str::to_string);
-        assert_eq!(given("run-answer", &framed).as_deref(), Some("About 400"));
-        let quoted = format!("You said:\n{framed}");
-        assert_eq!(given("run-answer", &quoted), Some(quoted.clone()));
-        assert_eq!(given("run-plain-2", &framed), Some(framed.clone()));
-        assert_eq!(given("run-missing", &framed), None);
 
         // Nothing left of the person's: nothing is sent.
         let made = {
@@ -1471,6 +1508,50 @@ mod tests {
             fields["said_at"].kind,
             Some(Kind::StringValue(said_at(received).unwrap()))
         );
+    }
+
+    #[tokio::test]
+    async fn a_steer_that_became_a_run_counts_from_its_first_message() {
+        let (store, seen, _dir) = kept();
+        add_run(&store, RUN, None, WORDS);
+        const TYPED: i64 = 1_700_000_000;
+        for (text, at) in [("make it shorter", 10), ("lead with the numbers", 20)] {
+            let seq = add_steer(&store, "u1", text, None);
+            store
+                .connection
+                .lock()
+                .unwrap()
+                .execute(
+                    "UPDATE run_inbox SET created_at = ?3 WHERE run_id = ?1 AND seq = ?2",
+                    params![RUN, seq, TYPED + at],
+                )
+                .unwrap();
+        }
+        assert_eq!(crate::inbox::queue_ended_runs_steers(&store), 1);
+        let rows = store.list_inbox_messages(RUN).unwrap();
+        let joined = rows.iter().find(|r| r.mode == "QUEUE").unwrap();
+        let run = joined.started_run_id.clone().unwrap();
+        let made = store.run_created_at(&run).unwrap();
+        assert!(made > Some(TYPED + 20), "{made:?}");
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE runs SET state = 'SUCCEEDED' WHERE run_id = ?1",
+                params![run],
+            )
+            .unwrap();
+        after_terminal(&store, &run, SESSION).await;
+        let calls = sent(&seen);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(
+            calls[0].args.as_ref().unwrap().fields["said_at"].kind,
+            Some(Kind::StringValue(said_at(TYPED + 10).unwrap()))
+        );
+        // The run keeps its own time, so nothing that orders runs or messages changes.
+        assert_eq!(store.run_created_at(&run).unwrap(), made);
+        assert_eq!(store.first_joined_steer_at(RUN).unwrap(), None);
     }
 
     #[tokio::test]

@@ -10,6 +10,7 @@ use ed25519_dalek::SigningKey;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use vam_inference::SessionBudget;
+use vam_security::path_rules::FolderSearch;
 use vam_security::{
     mint_capability_token, ApprovalSigner, AuditLedger, CapabilityClaims, CedarPolicyEngine,
     DecisionOutcome, EvaluationContext, EvaluationRequest, InMemoryReplayStore,
@@ -20,19 +21,23 @@ use vam_spec::v1::{
     ResourceId, ToolIntentRequest, ToolIntentResponse,
 };
 use vam_spec::validation::{TRY_APP_NEEDS, TRY_APP_TOOL};
+use vam_spec::workspace_path::{place, Place, SKILLS_MOUNT, WORKSPACE_MOUNT};
 use vam_storage::ChunkStore;
 use vam_telemetry::TelemetryCapture;
 
 pub(crate) mod about_you;
 
-const WORKSPACE_MOUNT: &str = "/mnt/drive9/workspace";
-const SKILLS_MOUNT: &str = "/mnt/drive9/skills";
 /// The session catalog entry of the memory broker's `remember` export: the adapter id
 /// `list_hsp_catalog_entries` writes for broker `vam.memory`, tool `remember`.
 const REMEMBER_ENTRYPOINT: &str = "hosted:vam.memory:remember";
 /// Why a `remember` call after flagged text is asked each time (MS-R8), shown on the card.
 const REMEMBER_LOCKED_REASON: &str =
     "a memory change after flagged web or tool text is confirmed each time";
+
+/// Why a search is refused when a rule keeps something below its folder from being read
+/// (BA-R152). It never names what is closed.
+const SEARCH_REACHES_CLOSED: &str = "a rule keeps part of this folder closed, so it is not \
+     searched as a whole: search a smaller folder";
 
 const TODO_FILE_CEDAR_PATH: &str = "/mnt/drive9/workspace/.vam/agent/todos.json";
 
@@ -617,65 +622,28 @@ fn fs_path_limb_action(tool_name: &str) -> Option<&'static str> {
     }
 }
 
+/// Whether [`PERMISSIONS_PATH_LIMB_POLICY`] by itself permits the path. An error is a no.
+fn path_limb_alone_allows(request: &EvaluationRequest) -> bool {
+    CedarPolicyEngine::from_default_schema(PERMISSIONS_PATH_LIMB_POLICY, PolicyMode::Enforce, 1)
+        .is_ok_and(|engine| engine.evaluate(request).is_allowed())
+}
+
+/// The path of a file tool, as the machine reads it: `path` if it is a string, else `filepath`.
 fn extract_raw_path_arg(args: &serde_json::Value) -> Option<String> {
-    let serde_json::Value::Object(map) = args else {
-        return None;
-    };
-    map.get("path")
-        .or_else(|| map.get("filepath"))
-        .and_then(|v| v.as_str())
+    ["path", "filepath"]
+        .iter()
+        .find_map(|key| args.get(key)?.as_str())
         .filter(|p| !p.is_empty())
         .map(str::to_string)
 }
 
+/// The path that Cedar is asked about: the full address of what [`place`] reads, the one rule
+/// that the machine reads it with too (BA-R100). A folder itself has its trailing slash.
 pub fn normalize_cedar_path(raw: &str) -> Result<String, String> {
-    if raw.is_empty() {
-        return Err("path cannot be empty".to_string());
-    }
-    if raw.contains('\0') {
-        return Err("path contains null byte".to_string());
-    }
-    if raw.split('/').any(|c| c == "..") {
-        return Err("path traversal ('..') is not allowed".to_string());
-    }
-
-    if raw.starts_with(SKILLS_MOUNT) {
-        if raw == SKILLS_MOUNT || raw.starts_with(&format!("{SKILLS_MOUNT}/")) {
-            return Ok(raw.to_string());
-        }
-        return Err(format!(
-            "path '{}' is outside the allowed skills mount",
-            raw
-        ));
-    }
-
-    if raw.starts_with(WORKSPACE_MOUNT) {
-        return Ok(raw.to_string());
-    }
-
-    if raw.starts_with('/') {
-        return Err(format!(
-            "absolute path '{}' outside allowed mounts is not allowed",
-            raw
-        ));
-    }
-
-    use std::path::{Component, Path};
-    let p = Path::new(raw);
-    for component in p.components() {
-        match component {
-            Component::ParentDir => {
-                return Err("path traversal ('..') is not allowed".to_string());
-            }
-            Component::RootDir | Component::Prefix(_) => {
-                return Err("absolute paths outside the workspace jail are not allowed".to_string());
-            }
-            _ => {}
-        }
-    }
-
-    let rel = raw.trim_start_matches("./");
-    Ok(format!("{WORKSPACE_MOUNT}/{rel}"))
+    Ok(match place(raw, SKILLS_MOUNT).map_err(|e| e.to_string())? {
+        Place::Workspace(rel) => format!("{WORKSPACE_MOUNT}/{rel}"),
+        Place::Skills(rel) => format!("{SKILLS_MOUNT}/{rel}"),
+    })
 }
 
 fn resolve_fs_path_for_tool(tool_name: &str, args: &serde_json::Value) -> Result<String, String> {
@@ -683,7 +651,12 @@ fn resolve_fs_path_for_tool(tool_name: &str, args: &serde_json::Value) -> Result
         "todo_write" => Ok(TODO_FILE_CEDAR_PATH.to_string()),
         "glob" | "grep" => {
             if let Some(raw) = extract_raw_path_arg(args) {
-                normalize_cedar_path(&raw)
+                // A given trailing slash stays, so a rule on a folder's contents still matches.
+                let mut path = normalize_cedar_path(&raw)?;
+                if raw.ends_with('/') && !path.ends_with('/') {
+                    path.push('/');
+                }
+                Ok(path)
             } else {
                 Ok(format!("{WORKSPACE_MOUNT}/"))
             }
@@ -702,6 +675,24 @@ fn resolve_fs_path_for_tool(tool_name: &str, args: &serde_json::Value) -> Result
         }
         other => Err(format!("tool '{}' is not a filesystem primitive", other)),
     }
+}
+
+/// The folders that the machine may search for a `glob` or `grep` call, by their full address and
+/// without a trailing slash (BA-R154). The machine reads `path`, else `filepath`. One started
+/// before it read `filepath` takes the whole workspace then, so that is checked too, as it is
+/// when no folder is named.
+fn searched_folders(args: &serde_json::Value) -> Result<Vec<String>, String> {
+    let mut folders = Vec::new();
+    let raw = extract_raw_path_arg(args);
+    if let Some(raw) = &raw {
+        folders.push(normalize_cedar_path(raw)?.trim_end_matches('/').to_string());
+    }
+    let has_path = args.get("path").is_some_and(serde_json::Value::is_string);
+    let whole = raw.is_none() || !has_path;
+    if whole && folders.iter().all(|folder| folder != WORKSPACE_MOUNT) {
+        folders.push(WORKSPACE_MOUNT.to_string());
+    }
+    Ok(folders)
 }
 
 fn write_file_size_bytes(tool_name: &str, args: &serde_json::Value) -> Option<i64> {
@@ -743,6 +734,9 @@ pub struct SessionSecurityContext {
     pub iteration_counter: std::sync::atomic::AtomicU64,
     telemetry_capture: TelemetryCapture,
     chunk_store: Option<ChunkStore>,
+    /// The App limits and switches wrapped around `pdp`, for an answer that does not come from
+    /// it ([`Self::limited`]).
+    app_limits: Vec<Arc<vam_security::app_limit::AppLimitGate>>,
     /// Permissions mode: every request carries the tool's `Tool` entity, built
     /// from the session's `session_tool_targets` row. Legacy passes none.
     permissions_mode: bool,
@@ -826,6 +820,7 @@ impl SessionSecurityContext {
             iteration_counter: std::sync::atomic::AtomicU64::new(1),
             telemetry_capture: TelemetryCapture::default(),
             chunk_store: None,
+            app_limits: Vec::new(),
             permissions_mode: false,
             mint: mint_capability_token,
             web_resolver: Arc::new(vam_security::ssrf_guard::SystemResolver),
@@ -876,6 +871,7 @@ impl SessionSecurityContext {
     /// Run this session under an App's limit: a forbid of the limit denies a call that the
     /// agent's own rules allow, for tools, file paths and every other request this point sees.
     pub fn with_app_limit(mut self, gate: Arc<vam_security::app_limit::AppLimitGate>) -> Self {
+        self.app_limits.push(gate.clone());
         self.pdp = Arc::new(vam_security::app_limit::AppLimitedPdp::new(
             self.pdp.clone(),
             gate,
@@ -883,9 +879,23 @@ impl SessionSecurityContext {
         self
     }
 
+    /// The refusal of an App limit or switch for `request`, if one has a forbid that matches.
+    /// `pdp` asks them only about what it allows itself, so an allow that FA5 puts in place of
+    /// its "nothing permits this" must ask them here.
+    fn limited(&self, request: &EvaluationRequest) -> Option<DecisionOutcome> {
+        self.app_limits.iter().find_map(|gate| {
+            let diagnostic_message = gate.forbids(request)?;
+            Some(DecisionOutcome::Deny {
+                diagnostic_message,
+                matching_policies: vec![gate.policy_id().to_string()],
+            })
+        })
+    }
+
     /// `Tool` entities for one request. Legacy sessions pass none. In
     /// permissions mode a tool with no row yields [`None`], which the caller
     /// must treat as a denial.
+    #[cfg(test)]
     fn entities_for(
         &self,
         store: &SqliteWorkflowStore,
@@ -1062,15 +1072,8 @@ impl SessionSecurityContext {
 
         let mut names: Vec<String> = catalog
             .into_iter()
-            .filter_map(|entry| {
-                // Fail closed: a tool with no row is not advertised.
-                let entities = self.entities_for(store, &entry.tool_name).ok()?;
-                if self.is_advertisable(&entry.tool_name, entry.side_effect, entities) {
-                    Some(entry.tool_name)
-                } else {
-                    None
-                }
-            })
+            .filter(|entry| self.may_offer(store, &entry.tool_name, entry.side_effect))
+            .map(|entry| entry.tool_name)
             .collect();
         // UA-R41: no app test without the tools it stands on, whatever its own rule says.
         if TRY_APP_NEEDS.iter().any(|t| !names.iter().any(|n| n == t)) {
@@ -1080,20 +1083,85 @@ impl SessionSecurityContext {
     }
 
     /// Why a `try_app` call is refused whatever its own rule says (UA-R41): the agent may not
-    /// publish or may not run commands, by a rule or by its default. An ask counts as may.
-    fn try_app_refusal(&self, store: &SqliteWorkflowStore) -> Option<String> {
-        let missing = TRY_APP_NEEDS.into_iter().find(|tool| {
+    /// publish, or the test would run an old app's program and it may not run commands
+    /// (FA-R126), by a rule or by its default. An ask counts as may.
+    fn try_app_refusal(
+        &self,
+        store: &SqliteWorkflowStore,
+        args: Option<&prost_types::Struct>,
+    ) -> Option<String> {
+        let may = |tool: &str| {
             // Fail closed: a tool that cannot be read counts as denied.
             let Ok(Some(entry)) = store.get_tool(&self.session_id, tool) else {
-                return true;
+                return false;
             };
-            !self
-                .entities_for(store, tool)
-                .is_ok_and(|entities| self.is_advertisable(tool, entry.side_effect, entities))
-        })?;
-        Some(format!(
-            "{TRY_APP_TOOL} is not available to this agent, because it may not use {missing}"
-        ))
+            self.may_offer(store, tool, entry.side_effect)
+        };
+        if let Some(missing) = TRY_APP_NEEDS.into_iter().find(|tool| !may(tool)) {
+            return Some(format!(
+                "{TRY_APP_TOOL} is not available to this agent, because it may not use {missing}"
+            ));
+        }
+        // The data of a linked folder's app is not in this machine (team-apps TA-R134).
+        if let Some(refusal) = crate::app_copy::try_app_refusal(store, &self.session_id, args) {
+            return Some(refusal);
+        }
+        // A test of an app made of files starts only the core. A path that names no app gets
+        // the limit of `try_app` (FA-R123).
+        let path = args.and_then(|a| match a.fields.get("path")?.kind.as_ref()? {
+            prost_types::value::Kind::StringValue(path) => Some(path.as_str()),
+            _ => None,
+        });
+        let old_app =
+            "testing an app with page.json runs its program, and this agent may not use run";
+        match path.and_then(vam_spec::small_app::tested_app) {
+            Some((_, true)) => None,
+            _ if may("run") => None,
+            Some(_) => Some(old_app.to_string()),
+            None => Some(
+                crate::every_agent::limit_sentence(TRY_APP_TOOL)
+                    .unwrap_or(old_app)
+                    .to_string(),
+            ),
+        }
+    }
+
+    /// Whether the run is offered `tool`: by own settings, or because its row is marked for app
+    /// calls (FA-R120), which every other rule and policy still limits. It offers only; the
+    /// call is checked on its own. Fail closed: a tool that can't be read is not offered.
+    fn may_offer(&self, store: &SqliteWorkflowStore, tool: &str, side_effect: i32) -> bool {
+        let Ok(row) = self.target_row_for(store, tool) else {
+            return false;
+        };
+        let entities = row.as_ref().map(|row| vec![row.entity()]);
+        if self.is_advertisable(tool, side_effect, entities.unwrap_or_default()) {
+            return true;
+        }
+        match row {
+            Some(row) => {
+                row.for_app_calls
+                    && self.is_advertisable(tool, side_effect, vec![row.as_app_call().entity()])
+            }
+            // Old format (FA-R129): the row only holds the mark, and the policy is asked.
+            None => {
+                let marked = crate::session_targets::target_for(store, &self.session_id, tool)
+                    .is_ok_and(|row| row.is_some_and(|row| row.for_app_calls));
+                marked
+                    && crate::every_agent::unpermitted(
+                        self.pdp.as_ref(),
+                        EvaluationRequest {
+                            principal: format!("Agent::\"{}\"", self.agent_urn),
+                            action: "Action::\"ExecuteTool\"".to_string(),
+                            resource: format!("Tool::\"{tool}\""),
+                            context: EvaluationContext {
+                                side_effect: Some(side_effect as i64),
+                                ..Default::default()
+                            },
+                            entities: Vec::new(),
+                        },
+                    )
+            }
+        }
     }
 
     fn is_advertisable(
@@ -1139,14 +1207,18 @@ impl SessionSecurityContext {
         )
     }
 
+    /// The path check of a file tool. `old_app_call` is an app call under a policy in the old
+    /// format: where that policy says nothing of the path, the path limb of the builtin policy
+    /// alone judges it (FA-R129), and the answer is `Ok(true)`. A refusal carries its text.
     fn evaluate_fs_path_limb(
         &self,
         tool_name: &str,
         _base_context: &EvaluationContext,
         args: &serde_json::Value,
-    ) -> Result<(), String> {
+        old_app_call: bool,
+    ) -> Result<bool, String> {
         let Some(action) = fs_path_limb_action(tool_name) else {
-            return Ok(());
+            return Ok(false);
         };
 
         let normalized_path = resolve_fs_path_for_tool(tool_name, args)?;
@@ -1172,15 +1244,80 @@ impl SessionSecurityContext {
             entities: Vec::new(),
         };
 
-        match self.pdp.evaluate(&path_request) {
-            DecisionOutcome::Allow { .. } => Ok(()),
+        let mut outcome = self.pdp.evaluate(&path_request);
+        // `glob` and `grep` search a folder: a `forbid` on the folder or on what is in it holds
+        // however the folder is spelled, with a trailing slash or without.
+        if matches!(tool_name, "glob" | "grep") {
+            let other = match normalized_path.strip_suffix('/') {
+                Some(_) => Some(normalized_path.trim_end_matches('/'))
+                    .filter(|bare| ![WORKSPACE_MOUNT, SKILLS_MOUNT].contains(bare))
+                    .map(str::to_string),
+                None => Some(format!("{normalized_path}/")),
+            };
+            if let Some(other) = other {
+                let mut again = path_request.clone();
+                again.resource = format!("Path::\"{other}\"");
+                again.context.path = Some(other);
+                let hit = self.pdp.evaluate(&again);
+                if hit.is_denied() && !hit.nothing_permits() {
+                    outcome = hit;
+                }
+            }
+        }
+        let missing = outcome.nothing_permits();
+        match outcome {
+            DecisionOutcome::Allow { .. } => {
+                self.refuse_search_of_closed(tool_name, args, old_app_call)?;
+                Ok(false)
+            }
             DecisionOutcome::Deny {
                 diagnostic_message, ..
-            } => Err(diagnostic_message),
+            } => {
+                // A path request has no approval to ask with, so one pass tells.
+                if old_app_call && missing && path_limb_alone_allows(&path_request) {
+                    if let Some(refused) = self.limited(&path_request) {
+                        return Err(refused.diagnostic_message().to_string());
+                    }
+                    self.refuse_search_of_closed(tool_name, args, old_app_call)?;
+                    return Ok(true);
+                }
+                Err(diagnostic_message)
+            }
             DecisionOutcome::Suspend {
                 diagnostic_message, ..
             } => Err(diagnostic_message),
         }
+    }
+
+    /// A search reads files that are never asked about one by one, so its folder must hold
+    /// nothing that a rule of the run keeps from being read (BA-R150). For an app call of an old
+    /// policy only a `forbid` closes a path.
+    fn refuse_search_of_closed(
+        &self,
+        tool_name: &str,
+        args: &serde_json::Value,
+        old_app_call: bool,
+    ) -> Result<(), String> {
+        if !matches!(tool_name, "glob" | "grep") {
+            return Ok(());
+        }
+        let principal = format!("Agent::\"{}\"", self.agent_urn);
+        for folder in searched_folders(args)? {
+            let short_folder = folder
+                .strip_prefix(WORKSPACE_MOUNT)
+                .map(|rest| rest.trim_start_matches('/'));
+            let search = FolderSearch {
+                principal: &principal,
+                tool: tool_name,
+                folder: &folder,
+                short_folder,
+                permits_count: !old_app_call,
+            };
+            if self.pdp.search_reaches_closed(&search) {
+                return Err(SEARCH_REACHES_CLOSED.to_string());
+            }
+        }
+        Ok(())
     }
 
     /// True when the call is journaled: a host-mediated outside call, or a code tool that
@@ -1546,6 +1683,25 @@ impl SessionSecurityContext {
             }
         }
 
+        // A path of files is judged in one form, however it is written (BA-R102): a file tool's
+        // as the check on the file has it, `page_publish`'s as the tool reads it. Another tool's
+        // `path` may be anything and stays as sent.
+        if tool_name == crate::page_publish::TOOL {
+            if let Some(path) = &mut eval_context.path {
+                if let Ok(read) = crate::page_publish::normalize_entry_path(path) {
+                    *path = read;
+                }
+            }
+        } else if tool_name != "todo_write"
+            && fs_path_limb_action(&tool_name).is_some()
+            && extract_raw_path_arg(&canonical_args_json).is_some()
+        {
+            // A refused path stays as sent: the check on the file says why.
+            if let Ok(full) = resolve_fs_path_for_tool(&tool_name, &canonical_args_json) {
+                eval_context.path = Some(full);
+            }
+        }
+
         // Run-level iteration, spend, and tokens (PB-1.2). The session's bound
         // run persists these counters; a later session continues from them.
         // Sessions with no run keep the in-memory counter.
@@ -1676,7 +1832,37 @@ impl SessionSecurityContext {
             }
         };
 
-        let entities = target_row
+        // Apps are part of VAM (FA-R122): for an app call the agent's own default steps aside.
+        // Only a copy of the row says so, and every later check is as before.
+        let apps = crate::every_agent::judge(
+            store,
+            &self.session_id,
+            &tool_name,
+            request.arguments.as_ref(),
+        );
+        // A marked tool whose call is no app call: a refusal says the limit (FA-R123).
+        let limit = apps.as_ref().and_then(|(_, call)| call.err().flatten());
+        // A saved "Always deny" is read for every app call (FA-R121).
+        let mut app_deny = None;
+        let mut app_row = apps.filter(|(_, call)| call.is_ok()).and_then(|(row, _)| {
+            use crate::choice_use::AppChoice;
+            let lease = request.lease.as_ref();
+            match crate::choice_use::app_call_choice(store, &self.session_id, lease, &row) {
+                AppChoice::NoDeny => Some(row),
+                AppChoice::Denied(chosen) => {
+                    app_deny = Some(chosen);
+                    Some(row)
+                }
+                AppChoice::OwnSettings => None,
+            }
+        });
+        let judged_row = app_row
+            .as_ref()
+            .filter(|_| target_row.is_some())
+            .map(crate::session_targets::SessionToolTarget::as_app_call)
+            .or_else(|| target_row.clone());
+
+        let entities = judged_row
             .as_ref()
             .map(|row| vec![row.entity()])
             .unwrap_or_default();
@@ -1688,6 +1874,17 @@ impl SessionSecurityContext {
             context: eval_context.clone(),
             entities,
         };
+
+        // Old format (FA-R129): the policy is asked instead of a row. One that asks for the tool
+        // or forbids it names it, and then nothing of FA5 holds. `unnamed`: it says nothing.
+        let mut unnamed = false;
+        if !self.permissions_mode && app_row.is_some() {
+            unnamed = crate::every_agent::unpermitted(self.pdp.as_ref(), eval_request.clone());
+            if !unnamed && !self.pdp.evaluate(&eval_request).is_allowed() {
+                app_row = None;
+            }
+        }
+        let old_app_call = !self.permissions_mode && app_row.is_some();
 
         // A save to About you that asks the person has a card of its own (ME-R307).
         let share = about_you::share_of(
@@ -1703,7 +1900,7 @@ impl SessionSecurityContext {
         // call does not beat it; only a pass made over that very choice does.
         let ask = crate::choice_use::ask_kind(
             self.pdp.as_ref(),
-            target_row.as_ref(),
+            judged_row.as_ref(),
             &catalog_entry,
             &canonical_args_json,
             &eval_request,
@@ -1723,11 +1920,11 @@ impl SessionSecurityContext {
             store,
             &self.session_id,
             request.lease.as_ref(),
-            target_row.as_ref(),
+            judged_row.as_ref(),
             ask,
         );
         let unread = consulted.is_err();
-        let choice = consulted.ok().flatten();
+        let choice = consulted.ok().flatten().or(app_deny);
         let held = pass.is_some();
         let saved_deny = choice.as_ref().is_some_and(|choice| {
             choice.decision == Decision::Deny && pass.as_deref() != Some(choice.id.as_str())
@@ -1737,6 +1934,22 @@ impl SessionSecurityContext {
             eval_context.hitl_approved = Some(true);
             eval_request.context.hitl_approved = Some(true);
         }
+        // A publish from a folder linked to a shared app asks on a card of its own (TA-R137). Its
+        // yes is spent on sight, also by a call that is refused: it never waits for a later one.
+        let publish = if tool_name == crate::page_publish::TOOL {
+            crate::page_publish::card::of_call(
+                store,
+                &self.session_id,
+                &bound_run,
+                &computed_digest,
+                request.arguments.as_ref(),
+                held || granted,
+            )
+        } else {
+            None
+        };
+        let publish_yes = publish.is_some()
+            && (self.spend_grant(store, crate::page_publish::TOOL, &computed_digest) || held);
         // The saved choice that decided the call, if one did.
         let mut used: Option<Decision> = None;
         // Whether the call is stopped by a fault of VAM's own. The decision, its record and its
@@ -1765,6 +1978,23 @@ impl SessionSecurityContext {
         } else {
             self.pdp.evaluate(&eval_request)
         };
+        // Whether only the line below allows the call, against an old policy that says nothing.
+        let mut past_old_policy = false;
+        if old_app_call && unnamed && !saved_deny && outcome.nothing_permits() {
+            outcome = self.limited(&eval_request).unwrap_or_else(|| {
+                past_old_policy = true;
+                DecisionOutcome::Allow {
+                    matching_policies: vec![],
+                }
+            });
+        }
+        // The policies that refused the call without an approval: they are why it asks.
+        let asking = match &outcome {
+            DecisionOutcome::Deny {
+                matching_policies, ..
+            } => matching_policies.clone(),
+            _ => Vec::new(),
+        };
         if matches!(&outcome, DecisionOutcome::Deny { matching_policies, .. }
             if matching_policies.iter().any(|p| p == vam_security::app_limit::APP_LIMIT_POLICY_ID
                 || p == vam_security::app_limit::APP_SWITCH_POLICY_ID))
@@ -1772,11 +2002,11 @@ impl SessionSecurityContext {
             decided_by = crate::run_facts::decided_by::APP_LIMIT;
         }
 
-        // try_app: refused before any card when the agent may not publish or run commands
-        // (UA-R41). It only refuses; an App's own refusal keeps its text (UA-R42).
+        // try_app: refused before any card when the agent may not publish, or for an old app
+        // may not run commands (UA-R41, FA-R126). It only refuses; an App's own refusal keeps its text (UA-R42).
         let try_app_refused =
             tool_name == TRY_APP_TOOL && decided_by != crate::run_facts::decided_by::APP_LIMIT && {
-                match self.try_app_refusal(store) {
+                match self.try_app_refusal(store, request.arguments.as_ref()) {
                     Some(reason) => {
                         decided_by = crate::run_facts::decided_by::GATE;
                         used = None;
@@ -1832,7 +2062,8 @@ impl SessionSecurityContext {
                         diagnostic_message: reason.clone(),
                         matching_policies: vec![],
                     };
-                } else if tool_name == crate::ask_person::TOOL
+                } else if publish.is_some()
+                    || tool_name == crate::ask_person::TOOL
                     || tool_name == crate::background::TOOL
                     || tool_name == crate::use_app::TOOL
                     || crate::request_reply::is_reply_tool(&tool_name)
@@ -2051,16 +2282,18 @@ impl SessionSecurityContext {
         if tool_name == crate::use_app::TOOL && outcome.is_allowed() {
             let mut unapproved = eval_context.clone();
             unapproved.hitl_approved = None;
-            let rule_asks = !self
-                .pdp
-                .evaluate(&EvaluationRequest {
-                    principal: eval_request.principal.clone(),
-                    action: eval_request.action.clone(),
-                    resource: eval_request.resource.clone(),
-                    context: unapproved,
-                    entities: eval_request.entities.clone(),
-                })
-                .is_allowed();
+            // An old policy that says nothing of the tool has no rule that asks.
+            let rule_asks = !old_app_call
+                && !self
+                    .pdp
+                    .evaluate(&EvaluationRequest {
+                        principal: eval_request.principal.clone(),
+                        action: eval_request.action.clone(),
+                        resource: eval_request.resource.clone(),
+                        context: unapproved,
+                        entities: eval_request.entities.clone(),
+                    })
+                    .is_allowed();
             outcome = decided(
                 self.gate_use_app(
                     store,
@@ -2194,10 +2427,17 @@ impl SessionSecurityContext {
             }
         }
 
+        // Whether the path passed only as an app call's.
+        let mut path_by_apps = false;
         if outcome.is_allowed() {
-            if let Err(path_diag) =
-                self.evaluate_fs_path_limb(&tool_name, &eval_context, &canonical_args_json)
-            {
+            let limb = self.evaluate_fs_path_limb(
+                &tool_name,
+                &eval_context,
+                &canonical_args_json,
+                old_app_call,
+            );
+            path_by_apps = matches!(limb, Ok(true));
+            if let Err(path_diag) = limb {
                 let by_limit =
                     path_diag.starts_with(vam_security::app_limit::APP_LIMIT_REASON_PREFIX);
                 decided_by = if by_limit {
@@ -2242,6 +2482,32 @@ impl SessionSecurityContext {
             }
         }
 
+        // page_publish from a linked folder: Cedar, the path rules and every guard allowed the call
+        // (or answered `ask`). The host refuses what it must with no card, and otherwise forces
+        // its own card whatever the policy or a saved choice says: an `allow` can never skip it.
+        // It never allows what an earlier step refused.
+        if let Some(publish) = publish {
+            if outcome.is_allowed() {
+                let gated = publish.and_then(|publish| {
+                    self.gate_publish_shared(
+                        store,
+                        &request,
+                        &publish,
+                        &bound_run,
+                        &canonical_args_json,
+                        &computed_digest,
+                        outcome.clone(),
+                        approvals_refused.as_deref(),
+                        publish_yes,
+                    )
+                });
+                outcome = decided(gated, &mut fault);
+                if !outcome.is_allowed() {
+                    decided_by = crate::run_facts::decided_by::GATE;
+                }
+            }
+        }
+
         // choose_route: every gate and guard allowed the call. The host check and the record of
         // the pick come last, so a row is kept only for a call that goes through (TR-R9, TR-R11).
         // It only adds a refusal; it never allows what an earlier step refused.
@@ -2256,7 +2522,11 @@ impl SessionSecurityContext {
         // choices pause in the run and its chat before the machine is answered (TM-R21). A pause
         // that can't be written stops the call (TM-R22).
         if catalog_entry.brings_outside_words && outcome.is_allowed() {
-            if let Err(e) = crate::whose_words::pause_for_outside_words(store, &self.session_id) {
+            if let Err(e) = crate::whose_words::pause_for_outside_words(
+                store,
+                &self.session_id,
+                crate::whose_words::Cause::Others,
+            ) {
                 decided_by = crate::run_facts::decided_by::HOST_ERROR;
                 let why = format!("saved choices could not be paused: {e}");
                 outcome = decided(Err(ToolFailure::fault(why)), &mut fault);
@@ -2332,14 +2602,48 @@ impl SessionSecurityContext {
             crate::egress::emit_ocsf(&ocsf_event);
         }
 
+        // An app call that was asked or refused: the agent's default had stepped aside, so the
+        // denial and the record name what really asked or refused. A gate that refuses, or asks
+        // with no org, source or policy behind it, leaves the row as the call was judged.
+        let app_blamed = judged_row
+            .as_ref()
+            .filter(|_| app_row.is_some() && !outcome.is_allowed() && used != Some(Decision::Deny))
+            .zip(target_row.as_ref())
+            .and_then(|(judged, own)| {
+                let by_gate = decided_by == crate::run_facts::decided_by::GATE;
+                let by_cedar = decided_by == crate::run_facts::decided_by::CEDAR_RULE;
+                let refused = outcome.is_denied() && by_cedar;
+                // An ask or a gate under own settings that allow is recorded as for any call.
+                let stepped_aside = own.agent_rule != vam_security::ScopeRule::Allow;
+                if !refused && !(stepped_aside && (by_gate || by_cedar)) {
+                    return None;
+                }
+                let mut row = judged.clone();
+                if outcome.is_denied() && by_gate {
+                    return Some(row);
+                }
+                let policies = if refused { &matching_policies } else { &asking };
+                if let Some((scope, rule)) = own.org_or_source_holds() {
+                    row.deciding_scope = scope;
+                    row.deciding_rule = rule;
+                } else if refused || !policies.is_empty() {
+                    row.deciding_scope = "policy".to_string();
+                    row.deciding_rule = policies.join(",");
+                }
+                Some(row)
+            });
+        let blamed_row = app_blamed.as_ref().or(target_row.as_ref());
+
         // The typed denial, built once from the final outcome: the event and the refusal carry
         // the same one. Evidence and explanation only; it cannot change the outcome.
+        // The limit that the refusal adds, if it adds one.
+        let mut said = None;
         let denial: Option<vam_spec::v1::Denial> = matches!(outcome, DecisionOutcome::Deny { .. })
             .then(|| {
                 let (scope, _) = deciding_of(
                     decided_by,
                     guard_rule.as_deref().or(guard_denial.as_deref()),
-                    target_row.as_ref(),
+                    blamed_row,
                     &outcome,
                 );
                 let mut d = crate::denials::policy_denial(
@@ -2349,7 +2653,7 @@ impl SessionSecurityContext {
                     &tool_name,
                     decided_by,
                     &scope,
-                    target_row.as_ref(),
+                    blamed_row,
                 );
                 // A denial by an App switch tells the model which switch, in its own words
                 // (AS-R27); the App limit keeps the built-in sentence.
@@ -2370,6 +2674,28 @@ impl SessionSecurityContext {
                     d.text = crate::choice_use::saved_deny_text();
                     d.fix = None;
                 }
+                // A marked tool refused by own settings, on a call that is no app call: the
+                // limit of what it may do without them (FA-R123).
+                let by_own_settings = match target_row.as_ref() {
+                    Some(row) => {
+                        decided_by == crate::run_facts::decided_by::CEDAR_RULE
+                            && row.agent_rule == vam_security::ScopeRule::Deny
+                            && row.org_rule != vam_security::ScopeRule::Deny
+                            && row.source_rule != vam_security::ScopeRule::Deny
+                    }
+                    // Old format. A policy that permits the tool and not this path gets no
+                    // sentence: it would not be true.
+                    None => {
+                        decided_by == crate::run_facts::decided_by::CEDAR_RULE
+                            && outcome.nothing_permits()
+                    }
+                };
+                if let Some(limit) =
+                    limit.filter(|_| by_own_settings && used != Some(Decision::Deny))
+                {
+                    d.text = format!("{} {limit}", d.text);
+                    said = Some(limit);
+                }
                 d
             });
         let denial_event = denial
@@ -2384,11 +2710,25 @@ impl SessionSecurityContext {
             workspace_path.as_deref(),
             denial_event.as_ref(),
         );
+        // FA-R133: a call that only FA5 allowed is recorded as that, never as the agent's rule.
+        let by_apps = app_row.filter(|_| {
+            outcome.is_allowed()
+                && match target_row.as_ref() {
+                    Some(own) => own.agent_rule != vam_security::ScopeRule::Allow,
+                    None => unnamed || path_by_apps,
+                }
+        });
+        let by_apps = by_apps.map(|row| row.as_app_call());
+        let mut recorded = eval_request.clone();
+        if by_apps.is_some() && past_old_policy {
+            // No earlier approval is why it passed.
+            recorded.context.hitl_approved = None;
+        }
         self.record_pep_decision(
             store,
-            &eval_request,
+            &recorded,
             &catalog_entry,
-            target_row.as_ref(),
+            by_apps.as_ref().or(blamed_row),
             &outcome,
             decided_by,
             guard_rule.as_deref().or(guard_denial.as_deref()),
@@ -2590,6 +2930,14 @@ impl SessionSecurityContext {
             DecisionOutcome::Deny {
                 diagnostic_message, ..
             } => {
+                // The model reads this message and never the denial's text, so the limit
+                // goes in both (FA-R123).
+                let diagnostic_message = match said {
+                    Some(limit) => {
+                        format!("{}. {limit}", diagnostic_message.trim_end_matches('.'))
+                    }
+                    None => diagnostic_message,
+                };
                 ToolIntentResponse {
                     disposition: Disposition::Denied as i32,
                     approval_request_id: None,
@@ -3297,11 +3645,94 @@ impl SessionSecurityContext {
 
     /// Uses up the person's yes to this exact `use_app` call. Whether there was one.
     fn spend_use_app_grant(&self, store: &SqliteWorkflowStore, args_digest: &str) -> bool {
-        let granted = self.store_has_grant(store, crate::use_app::TOOL, args_digest);
+        self.spend_grant(store, crate::use_app::TOOL, args_digest)
+    }
+
+    /// Whether `tool` has a one-time yes for these arguments, which is used up now.
+    fn spend_grant(&self, store: &SqliteWorkflowStore, tool: &str, args_digest: &str) -> bool {
+        let granted = self.store_has_grant(store, tool, args_digest);
         if granted {
-            store.delete_hitl_grant(&self.session_id, crate::use_app::TOOL, args_digest);
+            store.delete_hitl_grant(&self.session_id, tool, args_digest);
         }
         granted
+    }
+
+    /// Decide a `page_publish` to a shared app after Cedar allowed it (or answered `ask`).
+    /// [`crate::page_publish::card::decide`] checks it; a call that must ask parks on the host's
+    /// own card, with no "always" and nothing to amend. What the person said yes to is kept for
+    /// the publish that follows.
+    #[allow(clippy::too_many_arguments)]
+    fn gate_publish_shared(
+        &self,
+        store: &SqliteWorkflowStore,
+        request: &ToolIntentRequest,
+        publish: &crate::page_publish::card::Linked,
+        run_id: &str,
+        canonical_args: &serde_json::Value,
+        args_digest: &str,
+        allowed: DecisionOutcome,
+        refuse_park: Option<&str>,
+        said_yes: bool,
+    ) -> Gated {
+        use crate::page_publish::card::{self, Next};
+        let next = card::decide(
+            store,
+            publish,
+            &self.session_id,
+            run_id,
+            args_digest,
+            said_yes,
+        )?;
+        let (message, locked_reason, plan) = match next {
+            Next::Go(plan) => {
+                store
+                    .publish_cleared
+                    .keep(&self.session_id, &request.call_id, plan);
+                return Ok(allowed);
+            }
+            Next::Ask {
+                message,
+                locked_reason,
+                plan,
+            } => (message, locked_reason, plan),
+        };
+        // An App that denies approvals never parks a call for a person (AS-R28).
+        if let Some(text) = refuse_park {
+            return Err(ToolFailure::refused(text));
+        }
+        let Some(key) = lease_attempt_key(request.lease.as_ref()) else {
+            return Err(ToolFailure::fault(NO_LEASE));
+        };
+        let approval = crate::hitl::StartPlaybookApproval {
+            // Nothing can be edited: the person approves exactly this call.
+            amendable_schema: serde_json::json!({}),
+            message,
+            locked_reason: Some(locked_reason.to_string()),
+        };
+        let request_id = self.allocate_hitl_request_id();
+        let timeout_secs = store
+            .tool_hitl_timeout_secs()
+            .unwrap_or(crate::allowed_models::DEFAULT_TOOL_HITL_TIMEOUT_SECS);
+        store
+            .register_hitl_suspend_custom(
+                &key,
+                &self.session_id,
+                &ResourceId {
+                    urn: request_id.clone(),
+                },
+                crate::page_publish::TOOL,
+                // The resumed call is made from these args, so they are the call's own.
+                &canonical_args.to_string(),
+                args_digest,
+                Some(unix_timestamp().saturating_add(timeout_secs)),
+                Some(&approval),
+            )
+            .map_err(|e| ToolFailure::fault(format!("failed to register HITL suspend: {e}")))?;
+        card::keep_plan(store, &request_id, &plan);
+        Ok(DecisionOutcome::Suspend {
+            approval_request_id: request_id,
+            diagnostic_message: "Publishing a shared app needs the person's approval".to_string(),
+        })
     }
 
     /// Decide a `use_app` call after Cedar allowed it (or answered `ask`).
@@ -3383,10 +3814,13 @@ impl SessionSecurityContext {
             Some(expires_at),
             Some(&approval),
         ) {
-            Ok(()) => Ok(DecisionOutcome::Suspend {
-                approval_request_id: request_id,
-                diagnostic_message: "Using the app needs the person's approval".to_string(),
-            }),
+            Ok(()) => {
+                crate::use_app::shared::keep_card_app(store, &request_id, &plan.cleared);
+                Ok(DecisionOutcome::Suspend {
+                    approval_request_id: request_id,
+                    diagnostic_message: "Using the app needs the person's approval".to_string(),
+                })
+            }
             Err(e) => Err(ToolFailure::Fault(format!(
                 "failed to register HITL suspend: {e}"
             ))),
@@ -6690,7 +7124,7 @@ pub(crate) mod permissions_mode_tests {
         }
     }
 
-    fn agent(permissions: Option<AgentPermissions>) -> AgentSpec {
+    pub(crate) fn agent(permissions: Option<AgentPermissions>) -> AgentSpec {
         // Draft publish (AX-5.6a) fills permission defaults into an agent with
         // neither `permissions` nor a legacy policy, so the legacy fixture
         // carries a `capability_policy`, as a real legacy draft does.
@@ -6792,12 +7226,24 @@ pub(crate) mod permissions_mode_tests {
         permissions: Option<AgentPermissions>,
         pinned: Version,
     ) -> SqliteWorkflowStore {
+        setup_agent(agent(permissions), pinned, None)
+    }
+
+    /// [`setup`] for any spec of the agent, with `policy` (URN and Cedar) in the catalog.
+    pub(crate) fn setup_agent(
+        spec: AgentSpec,
+        pinned: Version,
+        policy: Option<(&str, &str)>,
+    ) -> SqliteWorkflowStore {
         let store = SqliteWorkflowStore::in_memory().expect("store");
+        if let Some((urn, cedar)) = policy {
+            store.put_policy(urn, cedar).expect("policy");
+        }
         store
             .create_session(SESSION, None, "vm", "ws", "storage-default")
             .expect("session");
         store
-            .publish_agent_draft_with_owner(&agent(permissions), LOCAL_USER_ID)
+            .publish_agent_draft_with_owner(&spec, LOCAL_USER_ID)
             .expect("draft");
         if pinned.prerelease.is_empty() {
             store.release_agent(AGENT, &pinned).expect("release");
@@ -8439,9 +8885,10 @@ pub(crate) mod permissions_mode_tests {
     }
 
     #[test]
-    fn try_app_is_not_offered_and_refused_without_run_or_page_publish() {
+    fn try_app_without_run_or_page_publish() {
         use PermissionDecision::{Allow, Ask, Deny};
-        // Each needed tool, denied by a rule and by the default; its own rule allows or asks.
+        // Each needed tool, denied by a rule; `run` for an old app also by the default, which
+        // no longer takes `page_publish` away (FA-R120). Its own rule allows or asks.
         for (missing, other) in [("run", "page_publish"), ("page_publish", "run")] {
             let (missing_target, other_target) =
                 (format!("builtin:{missing}"), format!("builtin:{other}"));
@@ -8449,24 +8896,67 @@ pub(crate) mod permissions_mode_tests {
                 let base = [(other_target.as_str(), Allow), ("builtin:try_app", own)];
                 let mut by_rule = base.to_vec();
                 by_rule.push((missing_target.as_str(), Deny));
-                for permissions in [
-                    deny_default(&base),
-                    with_default(ToolDefault::Allow, &by_rule),
-                ] {
+                let mut cases = vec![with_default(ToolDefault::Allow, &by_rule)];
+                if missing == "run" {
+                    cases.push(deny_default(&base));
+                }
+                for permissions in cases {
                     let store = setup(Some(permissions), draft_ver());
                     let ctx = context(&store);
-                    assert!(!ctx
-                        .advertised_tool_names(&store)
-                        .contains(&TRY_APP_TOOL.to_string()));
+                    // FA-R126: without `run` it is offered, and refused for an old app.
+                    assert_eq!(
+                        ctx.advertised_tool_names(&store)
+                            .contains(&TRY_APP_TOOL.to_string()),
+                        missing == "run"
+                    );
                     let answer = try_app_call(&ctx, &store, APP_PATH);
                     // Denied, not suspended: no card for a call that can never run.
                     assert_eq!(answer.disposition, Disposition::Denied as i32);
                     assert!(
-                        format!("{answer:?}").contains(&format!("it may not use {missing}")),
+                        answer
+                            .error
+                            .as_ref()
+                            .is_some_and(|e| e.message.contains(&format!("may not use {missing}"))),
                         "{answer:?}"
                     );
+                    // An app made of files needs no `run`.
+                    if missing == "run" {
+                        let small = try_app_call(&ctx, &store, "apps/todo/app.blocks");
+                        assert_ne!(small.disposition, Disposition::Denied as i32, "{small:?}");
+                        // FA-R123, FA-R126: each refusal says what is true of its path.
+                        let limit = crate::every_agent::limit_sentence(TRY_APP_TOOL).unwrap();
+                        let old = "testing an app with page.json runs its program, and this \
+                                   agent may not use run";
+                        for (path, words) in [("apps/todo", limit), (APP_PATH, old)] {
+                            let answer = try_app_call(&ctx, &store, path);
+                            assert_eq!(answer.disposition, Disposition::Denied as i32, "{path}");
+                            let said = answer.error.map(|e| e.message).unwrap_or_default();
+                            assert!(said.contains(words), "{path}: {said}");
+                        }
+                    }
                 }
             }
+        }
+    }
+
+    /// FA-R101: the path of an app made of files goes by the same rule.
+    #[test]
+    fn try_app_path_of_an_app_made_of_files_is_checked_as_a_file_read() {
+        let rules = ["page_publish", "run", "try_app"]
+            .map(|tool| (format!("builtin:{tool}"), PermissionDecision::Allow));
+        let rules: Vec<_> = rules.iter().map(|(t, d)| (t.as_str(), *d)).collect();
+        let args = serde_json::json!({"path": "/workspace/apps/todo/app.blocks"});
+        let read = resolve_fs_path_for_tool(TRY_APP_TOOL, &args).unwrap();
+        assert_eq!(read, format!("{WORKSPACE_MOUNT}/apps/todo/app.blocks"));
+        let args = serde_json::json!({"path": "apps/todo/app.blocks"});
+        assert_eq!(Ok(read), resolve_fs_path_for_tool("read_file", &args));
+        let store = setup(Some(deny_default(&rules)), draft_ver());
+        let ctx = context(&store);
+        let allowed = try_app_call(&ctx, &store, "apps/todo/app.blocks");
+        assert_eq!(allowed.disposition, Disposition::Authorized as i32);
+        for path in ["../secret/app.blocks", "/etc/apps/todo/app.blocks"] {
+            let answer = try_app_call(&ctx, &store, path);
+            assert_eq!(answer.disposition, Disposition::Denied as i32, "{path}");
         }
     }
 
@@ -9701,6 +10191,7 @@ pub(crate) mod tests {
     use super::permissions_mode_tests as pm;
     use super::*;
     use crate::connector_park::{ConnectorGate, RefuseKind};
+    use serde_json::json;
     use vam_spec::v1::PermissionDecision;
 
     type Asked = (
@@ -9738,6 +10229,528 @@ pub(crate) mod tests {
             ctx,
             request(pm::MCP_TOOL, None, "call-mcp"),
         )
+    }
+
+    /// A session that allows every tool, under `forbid` as a company's own rule.
+    fn forbidding(forbid: &str) -> (SqliteWorkflowStore, SessionSecurityContext) {
+        let mut allow = pm::permissions(&[]);
+        allow.tools.as_mut().expect("tools").default = vam_spec::v1::ToolDefault::Allow as i32;
+        let store = pm::setup(Some(allow), pm::draft_ver());
+        let resolved =
+            resolve_session_policy(&store, pm::SESSION, Some(pm::AGENT)).expect("resolve");
+        let ctx = SessionSecurityContext::new(
+            pm::SESSION.to_string(),
+            pm::AGENT.to_string(),
+            &format!("{}\n{forbid}", resolved.cedar),
+            PolicyMode::Enforce,
+            1,
+            ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]),
+            None,
+            Arc::new(SessionBudget::new(None)),
+        )
+        .expect("context")
+        .with_policy_mode(resolved.mode);
+        (store, ctx)
+    }
+
+    /// A builtin call of `tool` with `args`, and whether it runs.
+    fn runs(
+        (store, ctx): &(SqliteWorkflowStore, SessionSecurityContext),
+        tool: &str,
+        args: serde_json::Value,
+    ) -> bool {
+        let mut call = request(tool, vam_spec::harness::json_to_struct(&args), "");
+        if let Some(digest) = &mut call.script_digest {
+            digest.hex_hash = vam_spec::validation::builtin_tool_digest(tool);
+        }
+        let answer = ctx.handle_tool_intent_request(store, call);
+        answer.disposition == Disposition::Authorized as i32
+    }
+
+    fn forbid(action: &str, test: &str) -> String {
+        format!(
+            "forbid (principal, action == Action::\"{action}\", resource) \
+             when {{ context has path && {test} }};"
+        )
+    }
+
+    #[test]
+    fn a_path_rule_holds_for_every_spelling() {
+        let secret = "context.path like \"/mnt/drive9/workspace/apps/secret/*\"";
+        let spellings = |file: &str| {
+            [
+                format!("apps/secret/{file}"),
+                format!("./apps/secret/{file}"),
+                format!("apps//secret/./{file}"),
+                format!("/mnt/drive9/workspace/apps/secret/{file}"),
+                format!("/mnt/drive9/workspace//apps/./secret/{file}"),
+                format!("//mnt/drive9/workspace/apps/secret/{file}/"),
+            ]
+        };
+        // One case per check: the one on the tool, then the one on the file.
+        for (check, rule) in [
+            ("tool", forbid("ExecuteTool", secret)),
+            (
+                "file",
+                format!(
+                    "{} {}",
+                    forbid("ReadFile", secret),
+                    forbid("WriteFile", secret)
+                ),
+            ),
+        ] {
+            let w = forbidding(&rule);
+            for path in spellings("page.json") {
+                for tool in ["read_file", "view_page", "try_app", "glob", "grep"] {
+                    assert!(
+                        !runs(&w, tool, json!({ "path": path })),
+                        "{check} {tool} {path}"
+                    );
+                }
+                for key in ["path", "filepath"] {
+                    for (tool, mut args) in [
+                        ("write_file", json!({ "content": "x" })),
+                        ("edit_file", json!({ "old_string": "a", "new_string": "b" })),
+                        ("delete_file", json!({})),
+                    ] {
+                        args[key] = json!(path);
+                        assert!(!runs(&w, tool, args), "{check} {tool} {key} {path}");
+                    }
+                }
+            }
+            for path in ["apps/todo/a", "/mnt/drive9/workspace/apps/todo/a"] {
+                assert!(
+                    runs(&w, "read_file", json!({ "path": path })),
+                    "{check} {path}"
+                );
+            }
+        }
+        // Another tool's `path` is left as it is sent.
+        let sent = forbid("ExecuteTool", "context.path == \"./notes//a\"");
+        let w = forbidding(&sent);
+        assert!(!runs(&w, "load_skill", json!({ "path": "./notes//a" })));
+        assert!(runs(&w, "load_skill", json!({ "path": "notes/a" })));
+    }
+
+    #[test]
+    fn a_root_form_may_be_read_as_a_folder() {
+        let w = forbidding("");
+        for path in [
+            ".",
+            "./",
+            "/mnt/drive9/workspace",
+            "/mnt/drive9/workspace/",
+            "/mnt/drive9/skills",
+            "/mnt/drive9/skills/",
+        ] {
+            for tool in ["read_file", "glob", "grep"] {
+                assert!(runs(&w, tool, json!({ "path": path })), "{tool} {path}");
+            }
+        }
+        for path in [
+            "/mnt/drive9",
+            "/mnt/drive9/workspacefoo",
+            "/mnt/drive9/workspacefoo/a",
+            "/mnt/drive9/skillsfoo",
+        ] {
+            for tool in ["read_file", "glob", "grep"] {
+                assert!(!runs(&w, tool, json!({ "path": path })), "{tool} {path}");
+            }
+        }
+        // A rule that denies a folder still does, by every spelling of it.
+        let w = forbidding(&forbid(
+            "ReadFile",
+            "context.path like \"/mnt/drive9/skills/*\"",
+        ));
+        for path in ["/mnt/drive9/skills", "/mnt/drive9/skills/"] {
+            assert!(!runs(&w, "read_file", json!({ "path": path })), "{path}");
+        }
+    }
+
+    /// The words of the refusal of a builtin call, `None` when it runs.
+    fn refusal(
+        (store, ctx): &(SqliteWorkflowStore, SessionSecurityContext),
+        tool: &str,
+        args: serde_json::Value,
+    ) -> Option<String> {
+        let mut call = request(tool, vam_spec::harness::json_to_struct(&args), "");
+        if let Some(digest) = &mut call.script_digest {
+            digest.hex_hash = vam_spec::validation::builtin_tool_digest(tool);
+        }
+        let answer = ctx.handle_tool_intent_request(store, call);
+        (answer.disposition != Disposition::Authorized as i32)
+            .then(|| answer.error.map(|e| e.message).unwrap_or_default())
+    }
+
+    const SEARCHES: [&str; 2] = ["glob", "grep"];
+
+    #[track_caller]
+    fn assert_closed(w: &(SqliteWorkflowStore, SessionSecurityContext), args: serde_json::Value) {
+        for tool in SEARCHES {
+            let words = refusal(w, tool, args.clone());
+            assert!(words.is_some(), "{tool} {args} runs");
+        }
+    }
+
+    #[track_caller]
+    fn assert_open(w: &(SqliteWorkflowStore, SessionSecurityContext), args: serde_json::Value) {
+        for tool in SEARCHES {
+            assert_eq!(refusal(w, tool, args.clone()), None, "{tool} {args}");
+        }
+    }
+
+    const WS: &str = "/mnt/drive9/workspace";
+
+    /// BA-R150: a folder that can hold, at any depth, what a rule keeps from being read is not
+    /// searched, however it and the rule are written.
+    #[test]
+    fn ba_r150_a_search_that_can_reach_a_closed_path_is_refused() {
+        for test in [
+            "context.path like \"/mnt/drive9/workspace/apps/secret/*\"",
+            "context.path == \"/mnt/drive9/workspace/apps/secret/key.txt\"",
+            "resource == Path::\"/mnt/drive9/workspace/apps/secret/key.txt\"",
+            "resource in [Path::\"/mnt/drive9/workspace/apps/secret/key.txt\"]",
+            "[\"/mnt/drive9/workspace/apps/secret/key.txt\"].contains(context.path)",
+        ] {
+            let w = forbidding(&forbid("ReadFile", test));
+            for args in [
+                json!({}),
+                json!({ "path": "." }),
+                json!({ "path": WS }),
+                json!({ "path": format!("{WS}/") }),
+                json!({ "path": "apps" }),
+                json!({ "path": "./apps//" }),
+                json!({ "path": "//mnt/drive9/./workspace/apps" }),
+                json!({ "filepath": "apps" }),
+            ] {
+                assert_closed(&w, args);
+            }
+            assert_open(&w, json!({ "path": "notes" }));
+            assert_open(&w, json!({ "path": "apps/todo" }));
+            assert_open(&w, json!({ "path": "apps/secret-not" }));
+            assert_open(&w, json!({ "path": "/mnt/drive9/skills" }));
+        }
+    }
+
+    /// BA-R150: wildcards anywhere in a rule's pattern.
+    #[test]
+    fn ba_r150_a_wildcard_in_the_middle_of_a_pattern() {
+        let w = forbidding(&forbid(
+            "ReadFile",
+            "context.path like \"/mnt/drive9/workspace/apps/*/keys/*\"",
+        ));
+        assert_closed(&w, json!({}));
+        assert_closed(&w, json!({ "path": "apps/a/b" }));
+        assert_open(&w, json!({ "path": "notes" }));
+        let w = forbidding(&forbid("ReadFile", "context.path like \"*.env\""));
+        assert_closed(&w, json!({ "path": "notes" }));
+        let w = forbidding(&forbid(
+            "ReadFile",
+            "context.path like \"/mnt/drive9/w*/apps/secret*\"",
+        ));
+        assert_closed(&w, json!({ "path": "apps" }));
+    }
+
+    /// BA-R150: every action that reaches reading, and the skills folder.
+    #[test]
+    fn ba_r150_every_rule_on_reading_counts() {
+        let secret = "context.path like \"/mnt/drive9/workspace/apps/secret/*\"";
+        for rule in [
+            format!("forbid (principal, action, resource) when {{ context has path && {secret} }};"),
+            format!(
+                "forbid (principal, action in [Action::\"ReadFile\"], resource) \
+                 when {{ context has path && {secret} }};"
+            ),
+            forbid("ExecuteTool", secret),
+            format!(
+                "forbid (principal, action == Action::\"ExecuteTool\", resource == Tool::\"read_file\") \
+                 when {{ context has path && {secret} }};"
+            ),
+            format!(
+                "forbid (principal, action == Action::\"ExecuteTool\", resource) \
+                 when {{ context has path && {secret} }} \
+                 unless {{ context has hitl_approved && context.hitl_approved }};"
+            ),
+        ] {
+            let w = forbidding(&rule);
+            assert_closed(&w, json!({ "path": "apps" }));
+            assert_open(&w, json!({ "path": "notes" }));
+        }
+        let w = forbidding(&forbid(
+            "ReadFile",
+            "context.path like \"/mnt/drive9/skills/db/keys/*\"",
+        ));
+        assert_closed(&w, json!({ "path": "/mnt/drive9/skills" }));
+        assert_closed(&w, json!({ "path": "/mnt/drive9/skills/db/" }));
+        assert_open(&w, json!({ "path": "/mnt/drive9/skills/other" }));
+        assert_open(&w, json!({}));
+        // A rule on writing alone says nothing of a search.
+        let w = forbidding(&forbid("WriteFile", secret));
+        assert_open(&w, json!({}));
+    }
+
+    /// BA-R150: a permit that leaves a part of a folder out keeps it closed too.
+    #[test]
+    fn ba_r150_a_permit_that_leaves_a_part_out() {
+        let (store, ctx) = forbidding("");
+        let resolved =
+            resolve_session_policy(&store, pm::SESSION, Some(pm::AGENT)).expect("resolve");
+        let narrowed = resolved.cedar.replacen(
+            "context.path like \"/mnt/drive9/workspace/*\"",
+            "(context.path like \"/mnt/drive9/workspace/*\" && \
+             !(context.path like \"/mnt/drive9/workspace/apps/secret/*\"))",
+            1,
+        );
+        assert_ne!(narrowed, resolved.cedar);
+        let ctx = SessionSecurityContext::new(
+            pm::SESSION.to_string(),
+            pm::AGENT.to_string(),
+            &narrowed,
+            PolicyMode::Enforce,
+            1,
+            ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]),
+            None,
+            ctx.budget.clone(),
+        )
+        .expect("context")
+        .with_policy_mode(resolved.mode);
+        let w = (store, ctx);
+        assert!(refusal(&w, "read_file", json!({ "path": "apps/secret/a" })).is_some());
+        assert_closed(&w, json!({ "path": "apps" }));
+        assert_open(&w, json!({ "path": "notes" }));
+    }
+
+    /// BA-R150: a shared App's limit is a rule set of the run.
+    #[test]
+    fn ba_r150_an_app_limit_counts() {
+        const APP: &str = "app_aaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let (store, ctx) = forbidding("");
+        let limit = format!(
+            "forbid (principal in App::\"{APP}\", action == Action::\"ReadFile\", resource) \
+             when {{ context has path && context.path like \"{WS}/apps/secret/*\" }};"
+        );
+        let gate = vam_security::app_limit::AppLimitGate::new(APP, &limit).expect("limit");
+        let w = (store, ctx.with_app_limit(Arc::new(gate)));
+        assert_closed(&w, json!({ "path": "apps" }));
+        assert_open(&w, json!({ "path": "notes" }));
+    }
+
+    /// BA-R151: a rule whose paths can't be compared with a folder covers it.
+    #[test]
+    fn ba_r151_a_rule_that_cannot_be_compared_covers_the_folder() {
+        for rule in [
+            forbid("ReadFile", "[context.path].containsAny([\"x\"])"),
+            forbid(
+                "ReadFile",
+                "(if context.path like \"*/a\" then context.path else \"b\") == \"c\"",
+            ),
+        ] {
+            let w = forbidding(&rule);
+            assert_closed(&w, json!({ "path": "notes" }));
+        }
+    }
+
+    /// BA-R152: the refusal says what to do and never names the closed folder.
+    #[test]
+    fn ba_r152_the_refusal_names_no_closed_folder() {
+        let w = forbidding(&forbid(
+            "ReadFile",
+            "context.path like \"/mnt/drive9/workspace/apps/hidden-name/*\"",
+        ));
+        for tool in SEARCHES {
+            let words = refusal(&w, tool, json!({})).expect("refused");
+            assert_eq!(
+                words,
+                "a rule keeps part of this folder closed, so it is not searched as a whole: \
+                 search a smaller folder",
+            );
+        }
+    }
+
+    /// BA-R153: with no rule that forbids reading, a search works as before.
+    #[test]
+    fn ba_r153_with_no_such_rule_a_search_runs() {
+        let w = forbidding("");
+        for args in [
+            json!({}),
+            json!({ "path": "." }),
+            json!({ "path": WS }),
+            json!({ "path": "apps/todo" }),
+            json!({ "path": "/mnt/drive9/skills" }),
+            json!({ "filepath": "notes" }),
+        ] {
+            assert_open(&w, args);
+        }
+    }
+
+    /// BA-R154: the folder checked is the one the machine searches.
+    #[test]
+    fn ba_r154_the_checked_folder_is_the_searched_one() {
+        let w = forbidding(&forbid(
+            "ReadFile",
+            "context.path like \"/mnt/drive9/workspace/apps/secret/*\"",
+        ));
+        // `path` wins over `filepath`, as on the machine.
+        assert_open(&w, json!({ "path": "notes", "filepath": "apps" }));
+        assert_closed(&w, json!({ "path": "apps", "filepath": "notes" }));
+        assert_closed(&w, json!({ "path": 3, "filepath": "apps" }));
+        // A machine started before `filepath` was read searches the whole workspace for it, so
+        // `filepath` alone never opens a search.
+        assert_closed(&w, json!({ "filepath": "notes" }));
+        // An empty `path` names no folder, so the whole workspace is checked.
+        assert_closed(&w, json!({ "path": "" }));
+        assert_closed(&w, json!({ "path": "", "filepath": "notes" }));
+    }
+
+    /// BA-R102: a `forbid` written with a short path still holds for the file tools.
+    #[test]
+    fn ba_r102_a_forbid_written_with_a_short_path_holds() {
+        for action in ["ExecuteTool", "ReadFile"] {
+            let w = forbidding(&forbid(action, "context.path like \"apps/*\""));
+            for path in [
+                "apps/a.txt",
+                "./apps//a.txt",
+                "/mnt/drive9/workspace/apps/a.txt",
+            ] {
+                for tool in ["read_file", "view_page", "glob", "grep"] {
+                    assert!(
+                        refusal(&w, tool, json!({ "path": path })).is_some(),
+                        "{action} {tool} {path}"
+                    );
+                }
+            }
+            assert_eq!(refusal(&w, "read_file", json!({ "path": "notes/a" })), None);
+            assert_closed(&w, json!({}));
+            assert_closed(&w, json!({ "path": "apps" }));
+            assert_open(&w, json!({ "path": "notes" }));
+        }
+        for tool in ["write_file", "edit_file", "delete_file"] {
+            let w = forbidding(&forbid("ExecuteTool", "context.path == \"apps/a.txt\""));
+            let args = json!({ "path": format!("{WS}/apps/a.txt"), "content": "x",
+                "old_string": "x", "new_string": "y" });
+            assert!(refusal(&w, tool, args).is_some(), "{tool}");
+        }
+        // A rule that names only full addresses is not asked about the short form.
+        let w = forbidding(
+            "forbid (principal, action == Action::\"ExecuteTool\", resource) \
+             when { context has path } \
+             unless { context.path like \"/mnt/drive9/workspace/public/*\" };",
+        );
+        assert_eq!(
+            refusal(&w, "read_file", json!({ "path": "public/a" })),
+            None
+        );
+    }
+
+    /// A session whose only rules are `policy` and the path limb, as an old policy is written.
+    fn only(policy: &str) -> (SqliteWorkflowStore, SessionSecurityContext) {
+        let (store, ctx) = forbidding("");
+        let ctx = SessionSecurityContext::new(
+            pm::SESSION.to_string(),
+            pm::AGENT.to_string(),
+            &format!("{PERMISSIONS_PATH_LIMB_POLICY}\n{policy}"),
+            PolicyMode::Enforce,
+            1,
+            ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]),
+            None,
+            ctx.budget.clone(),
+        )
+        .expect("context");
+        (store, ctx)
+    }
+
+    /// BA-R102: a rule on a tool that names short paths means what it did when a call sent them,
+    /// and says the same of every spelling.
+    #[test]
+    fn ba_r102_short_path_rules_on_a_tool_keep_their_meaning() {
+        let spellings = |file: &str| {
+            [
+                file.to_string(),
+                format!("./{file}"),
+                format!(".//{file}"),
+                format!("{WS}/{file}"),
+                format!("//mnt/drive9/./workspace//{file}"),
+            ]
+        };
+        let tool = |effect: &str, clauses: &str| {
+            format!("{effect} (principal, action == Action::\"ExecuteTool\", resource) {clauses};")
+        };
+        let every = "permit (principal, action == Action::\"ExecuteTool\", resource);";
+        for (policy, runs_on, refused_on) in [
+            (
+                tool(
+                    "permit",
+                    "when { context has path } unless { context.path like \"secret/*\" }",
+                ),
+                "notes/k",
+                "secret/k",
+            ),
+            (
+                tool(
+                    "permit",
+                    "when { context has path && context.path like \"apps/*\" }",
+                ),
+                "apps/a",
+                "notes/a",
+            ),
+            (
+                format!(
+                    "{every} {}",
+                    tool(
+                        "forbid",
+                        "when { context has path } unless { context.path like \"apps/*\" }",
+                    )
+                ),
+                "apps/a",
+                "notes/a",
+            ),
+            (
+                format!(
+                    "{every} {}",
+                    tool(
+                        "forbid",
+                        "when { context has path && context.path like \"./secret/*\" }",
+                    )
+                ),
+                "notes/k",
+                "secret/k",
+            ),
+        ] {
+            let w = only(&policy);
+            for path in spellings(runs_on) {
+                assert!(
+                    runs(&w, "read_file", json!({ "path": path })),
+                    "{policy} {path}"
+                );
+            }
+            for path in spellings(refused_on) {
+                assert!(
+                    !runs(&w, "read_file", json!({ "path": path })),
+                    "{policy} {path}"
+                );
+            }
+        }
+        // And a search of the folder that such a `forbid` leaves open runs.
+        let w = only(&format!(
+            "{every} {}",
+            tool(
+                "forbid",
+                "when { context has path } unless { context.path like \"apps/*\" }",
+            )
+        ));
+        assert_open(&w, json!({ "path": "apps/todo/" }));
+        assert_closed(&w, json!({ "path": "notes/" }));
+        // A permit that leaves a folder out closes the workspace to a search.
+        let w = only(&format!(
+            "{} {}",
+            tool(
+                "permit",
+                "when { context has path } unless { context.path like \"secret/*\" }",
+            ),
+            "permit (principal, action == Action::\"ExecuteTool\", resource == Tool::\"grep\");"
+        ));
+        assert_closed(&w, json!({ "path": "." }));
+        assert_open(&w, json!({ "path": "notes" }));
     }
 
     /// A call the policy allows.

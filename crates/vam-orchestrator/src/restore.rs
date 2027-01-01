@@ -41,6 +41,7 @@ use crate::copies::storage::join;
 use crate::data_sets::now_ms;
 use crate::error::OrchestratorError;
 use crate::secrets::SecretsVault;
+use crate::users::OPERATOR_USER_ID;
 use crate::workflow::SqliteWorkflowStore;
 
 /// How the command ends, with the numbers that `vam` uses (DS-R730).
@@ -802,9 +803,12 @@ fn is_same(now: &Set, before: &Set) -> bool {
 }
 
 /// Folders that can't come back whatever their pieces are: without an owner, or with older data of
-/// a page that another folder has.
+/// a page that another folder has. The old machine's `operator` is no person of the list, and this
+/// machine's `operator` takes its apps (DS-R617).
 fn nobodys_or_twice(set: &Set) -> BTreeMap<String, Lost> {
-    let people: BTreeSet<&str> = set.list.people.iter().map(|p| p.user_id.as_str()).collect();
+    let mut people: BTreeSet<&str> = set.list.people.iter().map(|p| p.user_id.as_str()).collect();
+    // Every machine has it, and the id stays the same, so no row changes.
+    people.insert(OPERATOR_USER_ID);
     let mut lost = BTreeMap::new();
     let mut best: BTreeMap<&str, (u64, &str)> = BTreeMap::new();
     for (folder, app) in &set.apps {

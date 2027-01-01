@@ -207,6 +207,11 @@ pub fn machine_facts_at(root: &Path) -> String {
 }
 
 /// The agent's name as people see it.
+/// The person of the run, as the host names them (TA-R181); empty when it did not.
+pub(crate) fn run_person(inputs: Option<&Struct>) -> String {
+    field_str(inputs, "run_person")
+}
+
 pub(crate) fn agent_name(inputs: Option<&Struct>) -> String {
     field_str(inputs, "agent_display_name")
 }
@@ -752,10 +757,17 @@ fn build_system_parts_on(
     let template = load_template_source(workspace_root);
     // The introduction shares the rules' slot, so the template and its version stay as they are
     // and an older guest never meets a slot it doesn't know (TU-R214).
+    // FA-R131: a file tool that is only for apps gets no general advice on files.
+    let apps_only = crate::tool_words::app_tools_only_from_inputs(inputs);
+    let advised: Vec<ToolSpec> = tools
+        .iter()
+        .filter(|t| !(FILE_TOOL_NAMES.contains(&t.name.as_str()) && apps_only.contains(&t.name)))
+        .cloned()
+        .collect();
     let guidance = format!(
         "{}\n\n{}",
         introduction(tools),
-        environment_guidance_with(tools, reminders, !held_back.is_empty(), facts)
+        environment_guidance_with(&advised, reminders, !held_back.is_empty(), facts)
     );
     let ctx = RenderContext {
         display_name: &field_str(inputs, "agent_display_name"),
@@ -846,6 +858,28 @@ mod tests {
 
     /// The machine facts of the standard base, as `machine_facts_at` writes them.
     const FACTS: &str = "- **Operating System:** Debian GNU/Linux 13 (trixie).\n- **Available Interpreters:** `bun` (TypeScript/JavaScript), `python3` (Python 3), `bash` (Bash Shell).\n- **Command-line tools:** `git`, `curl`, `jq`.";
+
+    /// FA-R131: no general advice on files that are only for apps, so the text is as without them.
+    #[test]
+    fn file_tools_that_are_only_for_apps_get_no_advice_on_files() {
+        let ws = Path::new("/nonexistent-workspace");
+        let files = [
+            "read_file",
+            "write_file",
+            "edit_file",
+            "delete_file",
+            "glob",
+        ];
+        let inputs = vam_spec::harness::json_to_struct(&serde_json::json!({
+            "app_tools_only": serde_json::json!(files).to_string(),
+        }));
+        let text = |tools: &[ToolSpec], inputs: Option<&Struct>| {
+            build_system_parts_on(FACTS, ws, inputs, tools, "", "", true, "").fixed
+        };
+        let tools = named(&files);
+        assert!(text(&tools, None).contains("PLAN.md"));
+        assert_eq!(text(&tools, inputs.as_ref()), text(&[], None));
+    }
 
     fn environment_guidance(tools: &[ToolSpec]) -> String {
         environment_guidance_with(tools, true, false, FACTS)
@@ -2211,7 +2245,7 @@ Most calls need no question. Stop when a call is a clear step up from what the p
             .filter(|t| plain.contains(&t.name.as_str()))
             .collect();
         assert_eq!(tools.len(), plain.len());
-        crate::tool_words::settle(&mut tools, &[], &[]);
+        crate::tool_words::settle(&mut tools, &[], &[], &[]);
         tools
     }
 

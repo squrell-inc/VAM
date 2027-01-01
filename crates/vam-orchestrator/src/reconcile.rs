@@ -75,6 +75,29 @@ pub fn get_process_start_time(pid: u32) -> Result<u64, OrchestratorError> {
     Ok(start_time)
 }
 
+/// Whether the process `pid` that started at `started` still runs. One that has exited and only
+/// waits to be reaped does not. `true` when that can't be read.
+pub(crate) fn process_runs(pid: u32, started: u64) -> bool {
+    if crate::manager::is_mock_pid(pid) {
+        return true;
+    }
+    let stat = match fs::read_to_string(format!("/proc/{pid}/stat")) {
+        Ok(stat) => stat,
+        Err(e) => return e.kind() != std::io::ErrorKind::NotFound,
+    };
+    // After the name, which may hold spaces: the state (field 3), then the start time (field 22).
+    let Some((_, rest)) = stat.rsplit_once(')') else {
+        return true;
+    };
+    let mut fields = rest.split_whitespace();
+    let exited = matches!(fields.next(), Some("Z" | "X"));
+    let other = fields
+        .nth(18)
+        .and_then(|v| v.parse::<u64>().ok())
+        .is_some_and(|now| now != started);
+    !(exited || other)
+}
+
 pub fn scan_proc_for_firecracker_pids() -> Vec<u32> {
     let mut pids = Vec::new();
     if let Ok(entries) = fs::read_dir("/proc") {
@@ -132,6 +155,9 @@ pub fn run_startup_reconciliation(
     if failed_calls > 0 {
         tracing::warn!("[reconcile] {failed_calls} app call(s) running at the stop set failed");
     }
+
+    // Before any request is served (team-apps TA-R54).
+    store.raise_every_change_no()?;
 
     let mut adopted_sessions = 0;
     let mut reaped_orphans = 0;

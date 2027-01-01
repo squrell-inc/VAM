@@ -1,0 +1,121 @@
+# Proves: FA-R396, TA-R103, TA-R104, TA-R105
+id: an-agent-reads-one-screen-of-a-shared-app
+title: An agent reads one screen of a shared app
+description: >
+  A colleague shares an app of two screens with "use". The member's agent reads one record of it and gets that place's data, presses from that screen and gets the place's data after the press, and is told of a record that is not there. The owner sees the change. A read without a screen leaves a sleeping app asleep, and a member whose access was taken away is told there is no such app and gets no data.
+tags: [apps]
+needs: process
+given:
+  - org-admin
+  - agent-that-uses-apps
+  - { piece: org-member, as: member }
+when:
+  - chat: "e2e-step:build Write the Club app"
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish Publish it", thread: continue }
+  - expect: { run: succeeded }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, remember: { field: pages.0.pageId, as: pg }, fields: { pages.0.title: Club } }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/pages/{{pg}}/audience", status: 200, body: { audience: users, people: [{ userId: "{member.userId}", level: use }] } }
+  # Nobody has used the app yet, so it sleeps, and a read without a screen leaves it so.
+  - chat: { text: "e2e-step:plain Read the app", as: member }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "the app's machine is asleep" } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: s1, body: { action: seed, input: {} }, fields: { status: ok } }
+  - chat: { text: "e2e-step:read Read Ada", as: member, thread: continue }
+  - expect: { run: succeeded }
+then:
+  - expect: { thread: { role: tool, contains: "\"at\":{\"screen\":\"person\",\"values\":{\"id\":1}" } }
+  - expect: { thread: { role: tool, contains: "\"name\":\"Ada\"" } }
+  - expect: { thread: { role: tool, contains: "\"shared\":true" } }
+  - chat: { text: "e2e-step:rename Rename Ada", as: member, thread: continue }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "Renamed to Adele" } }
+  - expect: { thread: { role: tool, contains: "\"name\":\"Adele\"" } }
+  - chat: { text: "e2e-step:missing Read number 99", as: member, thread: continue }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "no longer here" } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/open", status: 200, body: { at: { screen: person, values: { id: 1 } } }, fields: { status: ok, page.clean.body: { contains: Adele } } }
+  # Access is asked before anything else: without it there is no app to read.
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/pages/{{pg}}/audience", status: 200, body: { audience: owner } }
+  - chat: { text: "e2e-step:gone Read Ada again", as: member, thread: continue }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "app_not_found" } }
+guards:
+  - vam:crates/vam-orchestrator/src/use_app/place.rs
+  - vam:crates/vam-orchestrator/src/use_app/shared.rs
+mock:
+  - when: { step: build, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/club/app.blocks
+          content: |
+            root = Page("Club", [menu, screen])
+            menu = Nav([people], icons: {people: "home"})
+      alsoToolCalls:
+        - name: write_file
+          args:
+            path: apps/club/screens/people.blocks
+            content: |
+              route people() "People"
+              screen = Column([list, seed])
+              list = Table(data.people, [Col("Name", item.name)], actions: [Go("Open", person, id: item.id)], empty: "No one yet")
+              seed = Button("Add the first two", "seed")
+        - name: write_file
+          args:
+            path: apps/club/screens/person.blocks
+            content: |
+              route person(id: integer) "Person"
+              screen = Column([Back(), Heading(data.person.name), rename, remove])
+              rename = Form("rename", [Input("name", "New name", required: true)], submit: "Rename person", values: {id: data.person.id})
+              remove = Button("Delete", "remove", values: {id: data.person.id})
+        - name: write_file
+          args:
+            path: apps/club/queries.sql
+            content: |
+              -- name: people :many
+              select id, name from person order by id;
+
+              -- name: person :one
+              select id, name from person where id = :id;
+        - name: write_file
+          args:
+            path: apps/club/actions.sql
+            content: |
+              -- name: seed :free "Added the first two"
+              insert into person (name) values ('Ada'), ('Ben');
+
+              -- name: rename (id: integer, name: text) :free "Renamed to {name}"
+              update person set name = :name where id = :id;
+
+              -- name: remove (id: integer) :free "Removed"
+              delete from person where id = :id;
+        - name: write_file
+          args:
+            path: apps/club/tables.sql
+            content: |
+              -- one row per member
+              create table person (
+                id INTEGER primary key,
+                name TEXT not null
+              );
+  - when: { step: publish, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/club/app.blocks, kind: app, title: Club } } }
+  - when: { step: read, stepStart: true }
+    reply: { toolCall: { name: use_app, args: { app: Club, at: { screen: person, values: { id: 1 } } } } }
+  - when: { step: plain, stepStart: true }
+    reply: { toolCall: { name: use_app, args: { app: Club } } }
+  - when: { step: gone, stepStart: true }
+    reply: { toolCall: { name: use_app, args: { app: Club, at: { screen: person, values: { id: 1 } } } } }
+  - when: { step: rename, stepStart: true }
+    reply: { toolCall: { name: use_app, args: { app: Club, button: rename, values: { id: 1, name: Adele }, at: { screen: person, values: { id: 1 } } } } }
+  - when: { step: missing, stepStart: true }
+    reply: { toolCall: { name: use_app, args: { app: Club, at: { screen: person, values: { id: 99 } } } } }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+  - when: { toolName: use_app }
+    reply: { text: Done. }
+status: active

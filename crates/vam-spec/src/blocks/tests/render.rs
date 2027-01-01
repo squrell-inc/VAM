@@ -568,9 +568,11 @@ mod charts {
             "root = Page(\"T\", [BarChart(data.rows, \"m\", \"a\")])\n",
             &pts(4),
         );
-        assert_eq!(count(&s, "<rect"), 4, "{s}");
+        assert_eq!(count(&s, "class=\"vam-b-bar "), 4, "{s}");
         assert!(!s.contains("<script") && !s.contains("href") && !s.contains("onload"));
-        assert!(s.contains("<title>m0: 1.5</title>"));
+        // The value card says it, so no second box pops up.
+        assert!(!s.contains("<title>"), "{s}");
+        assert!(s.contains("<text x=\"9\" y=\"17\">m0</text>"), "{s}");
         assert!(s.contains("vam-b-bar vam-b-s0"));
     }
 
@@ -585,7 +587,7 @@ mod charts {
             ", stacked: true, horizontal: true",
         ] {
             let b = ok(&two.replace("%S", extra), &d).body;
-            assert_eq!(count(&b, "<rect"), 10, "{extra}");
+            assert_eq!(count(&b, "class=\"vam-b-bar "), 10, "{extra}");
             assert!(
                 b.contains("vam-b-legend") && b.contains("vam-b-s1"),
                 "{extra}"
@@ -601,17 +603,18 @@ mod charts {
             &d,
         );
         assert_eq!(count(&b, "vam-b-line "), 2);
-        assert_eq!(count(&b, "<circle"), 12);
+        assert_eq!(count(&b, "vam-b-dot "), 12);
+        assert_eq!(count(&b, "class=\"vam-b-guide\""), 6);
         assert_eq!(count(&b, "vam-b-area"), 0);
         let b = svg_of("root = Page(\"T\", [LineChart(data.rows, \"m\", \"a\", area: true, height: \"large\")])\n", &d);
         assert_eq!(count(&b, "vam-b-area"), 1);
-        assert!(b.contains("viewBox=\"0 0 480 320\""));
+        assert!(b.contains("viewBox=\"0 0 720 480\""));
         // One point: a dot and no line.
         let b = svg_of(
             "root = Page(\"T\", [LineChart(data.rows, \"m\", \"a\")])\n",
             &pts(1),
         );
-        assert_eq!(count(&b, "<circle"), 1);
+        assert_eq!(count(&b, "vam-b-dot "), 1);
         assert_eq!(count(&b, "vam-b-line "), 0);
     }
 
@@ -623,8 +626,9 @@ mod charts {
             &d,
         )
         .body;
-        assert_eq!(count(&pie, "<circle"), 2, "{pie}");
-        assert!(pie.contains("a: 3 (75%)"), "{pie}");
+        assert_eq!(count(&pie, "class=\"vam-b-slice "), 2, "{pie}");
+        assert_eq!(count(&pie, "class=\"vam-b-wedge "), 2, "{pie}");
+        assert!(pie.contains(">3 (75%)</text>"), "{pie}");
         assert!(pie.contains("vam-b-legend"));
         let donut = ok(
             "root = Page(\"T\", [PieChart(data.rows, \"l\", \"v\", donut: true)])\n",
@@ -670,7 +674,7 @@ mod charts {
             "root = Page(\"T\", [BarChart(data.rows, \"m\", \"a\"), ])\n",
             &d,
         );
-        assert_eq!(count(&b, "<rect"), 1);
+        assert_eq!(count(&b, "class=\"vam-b-bar "), 1);
         let b = body("root = Page(\"T\", [BarChart(data.rows, \"note\", \"amount\")])\n");
         assert!(b.contains("<svg"));
         let b = ok(
@@ -1027,8 +1031,9 @@ mod confirm_popover {
         assert_eq!(count(b, "type=\"submit\""), 1);
         assert!(b.contains("Approve order 12?") && b.contains("Cancel"));
         assert!(b.contains("popovertargetaction=\"hide\""));
-        // No runtime attribute is added for it: only the form carries data-vam-action.
-        assert_eq!(count(b, "data-vam-action"), 1);
+        // Only the form names the action, in the attribute of a form that asks (FA-R320).
+        assert_eq!(count(b, "data-vam-asks=\"approve\""), 1);
+        assert_eq!(count(b, "data-vam-action"), 0);
         assert!(!b.contains("data-vam-confirm") && !b.contains("data-vam-popover"));
         // A Form with confirm works the same way.
         let p = app("root = Page(\"T\", [Form(\"add\", [Input(\"note\", \"Note\")], confirm: \"Sure?\")])\n");
@@ -1046,11 +1051,20 @@ mod confirm_popover {
 
 fn bypass(src: &str) -> Checked {
     Checked {
+        classes: Default::default(),
+        house_names: false,
+        design: None,
+        look: Vec::new(),
+        origins: Default::default(),
+        made_of_files: false,
+        asked_first: vec![],
+        parts: Default::default(),
         program: crate::blocks::parse(src).unwrap(),
         kind: Kind::Card,
         schema: None,
         actions: vec![],
         asking_actions: vec![],
+        approver_actions: vec![],
         warnings: vec![],
         warnings_omitted: 0,
         catalog_digest: String::new(),
@@ -1141,7 +1155,7 @@ mod html_blocks {
     }
 }
 
-const PNG: [u8; 67] = [
+pub(super) const PNG: [u8; 67] = [
     0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
     0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F, 0x15, 0xC4,
     0x89, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00, 0x01, 0x00, 0x00,
@@ -1509,14 +1523,24 @@ mod golden {
         let heading = format!("\n## {name}\n");
         let recipe = guide.split_once(&heading).unwrap().1;
         let recipe = recipe.split("\n## ").next().unwrap();
-        let mut parts =
-            (recipe.split("```").skip(1).step_by(2)).map(|fence| fence.split_once('\n').unwrap().1);
-        let program = parts.next().unwrap();
-        let mut json = || serde_json::from_str::<Value>(parts.next().unwrap()).unwrap();
-        let manifest = json!({ "format": "blocks/1", "actions": json() });
+        // Its first fence is `app.blocks`; the actions and the data that the golden page is drawn
+        // with stand beside that page. `vam-app` runs the recipe's own SQL.
+        let program = recipe
+            .split("```")
+            .nth(1)
+            .unwrap()
+            .split_once('\n')
+            .unwrap()
+            .1;
+        let slug = name.replace(' ', "-");
+        let fixture = blocks_dir()
+            .join("golden")
+            .join(format!("recipe-{slug}.in.json"));
+        let fixture: Value = serde_json::from_str(&fs::read_to_string(fixture).unwrap()).unwrap();
+        let manifest = json!({ "format": "blocks/1", "actions": fixture["actions"] });
         let page = go_with(
             program,
-            &json(),
+            &fixture["data"],
             &theme(),
             &Files::default(),
             Kind::App,
@@ -1553,7 +1577,7 @@ mod golden {
     fn card_chart_has_a_badge_two_stats_one_dash_and_four_bars() {
         let p = check_golden("card-chart");
         assert_eq!(p.title, "Weekly sales");
-        assert_eq!(count(&p.body, "<rect"), 4);
+        assert_eq!(count(&p.body, "class=\"vam-b-bar "), 4);
         assert_eq!(count(&p.body, "data-tone=\"success\""), 1);
         assert!(
             p.body.find("data-block=\"Badge\"").unwrap()
@@ -1675,10 +1699,180 @@ mod golden {
         assert_eq!(count(&p.body, "role=\"tab\""), 2);
         assert_eq!(count(&p.body, "role=\"tabpanel\""), 2);
         assert!(
-            p.body.contains("data-vam-action=\"approve\"")
+            p.body.contains("data-vam-asks=\"approve\"")
                 && p.body.contains("name=\"id\" value=\"ord_1\"")
         );
         assert!(p.body.contains("popovertarget") && count(&p.body, "type=\"submit\"") == 1);
         assert_eq!(p.actions, ["approve"]);
+    }
+}
+
+/// FA-R48: the last line of a list whose question has more rows than the data holds.
+mod more_rows {
+    use super::*;
+
+    const BOTH: &str = "root = Page(\"T\", [Table(data.items, [Col(\"n\", item.note)]), List(data.items, Text(item.note), limit: 3)])\n";
+
+    fn manifest(command: &str) -> Value {
+        json!({"format": "blocks/1", "handler": {"command": [command]}})
+    }
+
+    fn data(n: usize, more: &Value) -> Value {
+        let items: Vec<Value> = (0..n).map(|i| json!({"note": format!("row{i}")})).collect();
+        json!({"items": items, "_more": more})
+    }
+
+    fn draw(src: &str, data: &Value, command: &str, language: &str) -> String {
+        let theme = Theme::new(language, "EUR", NOW);
+        let manifest = manifest(command);
+        let drawn = go_with(
+            src,
+            data,
+            &theme,
+            &Files::default(),
+            Kind::App,
+            Some(&manifest),
+        );
+        drawn.map(|p| p.body).unwrap_or_default()
+    }
+
+    fn small(src: &str, data: &Value) -> String {
+        draw(src, data, "vam:app", "en")
+    }
+
+    #[test]
+    fn a_table_and_a_list_of_a_cut_question_say_that_there_are_more_rows() {
+        // All 8 rows fit the table, and the list leaves 5 out: both say the same, and no number.
+        let b = small(BOTH, &data(8, &json!(["items"])));
+        assert_eq!(count(&b, "There are more rows"), 2, "{b}");
+        assert!(!b.contains("and 5 more"), "{b}");
+    }
+
+    #[test]
+    fn it_says_so_in_a_filter_too() {
+        let src = "root = Page(\"T\", [Filter(\"note\", [Table(data.items, [Col(\"n\", item.note)]), List(data.items, Text(item.note), limit: 3)])])\n";
+        let b = small(src, &data(8, &json!(["items"])));
+        assert_eq!(count(&b, "There are more rows"), 2, "{b}");
+        assert!(!b.contains("not in this filter"), "{b}");
+        let b = small(src, &data(8, &json!([])));
+        assert!(b.contains("and 5 more, not in this filter"), "{b}");
+    }
+
+    #[test]
+    fn it_says_so_for_200_rows_with_a_limit_of_200_and_through_a_name_of_the_rows() {
+        let src =
+            "root = Page(\"T\", [List(rows, Text(item.note), limit: 200)])\nrows = data.items\n";
+        let b = small(src, &data(200, &json!(["items"])));
+        assert_eq!(count(&b, "<li "), 200);
+        assert_eq!(count(&b, "There are more rows"), 1, "{b}");
+    }
+
+    #[test]
+    fn a_chart_says_nothing_and_another_question_is_not_touched() {
+        let src = "root = Page(\"T\", [BarChart(data.items, x: item.note, y: item.amount)])\n";
+        let chart = json!({"items": [{"note": "a", "amount": 1}], "_more": ["items"]});
+        let b = small(src, &chart);
+        assert!(
+            b.contains("<svg") && !b.contains("There are more rows"),
+            "{b}"
+        );
+        // A name that the data doesn't hold, and a value that is no list of names, do no harm.
+        for more in [
+            json!(["gone"]),
+            json!("items"),
+            json!([1, null]),
+            json!(null),
+        ] {
+            let b = small(BOTH, &data(8, &more));
+            assert!(b.contains("and 5 more"), "{more}: {b}");
+            assert!(!b.contains("There are more rows"), "{more}: {b}");
+        }
+    }
+
+    #[test]
+    fn the_more_of_an_old_apps_own_data_changes_nothing() {
+        let with = draw(BOTH, &data(8, &json!(["items"])), "bin/run", "en");
+        let without = draw(BOTH, &data(8, &json!(null)), "bin/run", "en");
+        assert!(with.contains("and 5 more"), "{with}");
+        assert_eq!(with, without);
+    }
+
+    #[test]
+    fn each_language_says_it() {
+        let said = [
+            ("en", "There are more rows"),
+            ("de", "Es gibt weitere Zeilen"),
+            ("fr", "Il y a d\u{2019}autres lignes"),
+            ("es", "Hay m\u{e1}s filas"),
+            ("it", "Ci sono altre righe"),
+            ("nl", "Er zijn meer rijen"),
+            ("pt", "H\u{e1} mais linhas"),
+            ("sv", "Det finns fler rader"),
+            ("da", "Der er flere r\u{e6}kker"),
+            ("nb", "Det finnes flere rader"),
+            ("fi", "Rivej\u{e4} on lis\u{e4}\u{e4}"),
+            ("pl", "Jest wi\u{119}cej wierszy"),
+        ];
+        assert_eq!(said.len(), crate::blocks::format::languages().len());
+        for (language, line) in said {
+            let b = draw(BOTH, &data(1, &json!(["items"])), "vam:app", language);
+            assert_eq!(count(&b, line), 2, "{language}: {b}");
+        }
+    }
+}
+
+/// TA-R175: the forms of an approvers-only button carry a mark, a row button and a menu button
+/// included, and a source can't write it.
+mod approvers {
+    use super::*;
+
+    const MARK: &str = " data-vam-approvers=\"true\"";
+
+    fn page(src: &str, only: Value) -> Result<String, String> {
+        let manifest = json!({"format": "blocks/1", "actions": {
+            "approve": {"askFirst": true, "approversOnly": only,
+                "input": {"id": {"type": "integer"}}},
+            "add": {"askFirst": false, "input": {"n": {"type": "string"}}},
+        }, "schema": {"type": "object", "properties": {"rows": {"type": "array",
+            "items": {"type": "object", "properties": {"id": {"type": "integer"}}}}}}});
+        let opts = CheckOptions::new(Kind::App);
+        let checked = check(src, Some(&manifest), None, &opts).map_err(|f| f.to_text())?;
+        let data = json!({"rows": [{"id": 1}]});
+        render(&checked, &data, &theme(), &Files::default())
+            .map(|page| page.body)
+            .map_err(|issues| format!("{issues:?}"))
+    }
+
+    #[test]
+    fn only_the_marked_actions_get_the_mark() {
+        let src = "root = Page(\"T\", [Form(\"approve\", [Number(\"id\", \"Id\")]), \
+                   Button(\"Ok\", \"approve\", values: {id: 1}), Form(\"add\", [Input(\"n\", \"N\")]), \
+                   Button(\"Add\", \"add\"), Menu([Button(\"Ok\", \"approve\", values: {id: 2})], label: \"More\")])\n";
+        let body = page(src, json!(true)).unwrap();
+        assert_eq!(body.matches(MARK).count(), 3, "{body}");
+        assert_eq!(
+            body.matches(&format!("data-vam-action=\"approve\"{MARK}"))
+                .count(),
+            3,
+            "{body}"
+        );
+        assert!(!page(src, json!(false))
+            .unwrap()
+            .contains("data-vam-approvers"));
+    }
+
+    #[test]
+    fn a_row_button_is_marked_too() {
+        let src = "root = Page(\"T\", [Table(data.rows, [Col(\"n\", item.id)], \
+                   actions: [Button(\"Ok\", \"approve\", values: {id: item.id})])])\n";
+        let body = page(src, json!(true)).unwrap();
+        assert!(body.contains(MARK), "{body}");
+    }
+
+    #[test]
+    fn an_html_block_cannot_write_the_mark() {
+        let src = "root = Page(\"T\", [Html(\"\"\"<p data-vam-approvers=\"true\">x</p>\"\"\")])\n";
+        let said = page(src, json!(true)).unwrap_err();
+        assert!(said.contains("data-vam-"), "{said}");
     }
 }

@@ -1,7 +1,6 @@
 # Apps to start from (vam-pages)
 
-Choose the one closest to what the person asked for. Then change the names, parts and data to fit. Keep
-the shape: what matters is first, in two thirds of the width, and the rest is beside it.
+Take the closest one and change it to fit. Keep the shape: what matters is first and wide.
 
 | The person comes to | Start from |
 |---|---|
@@ -10,20 +9,19 @@ the shape: what matters is first, in two thirds of the width, and the rest is be
 | Send something in | form |
 | Work through a list | work list |
 
-Each has three parts: `page.blocks`, the `actions` of `page.json`, and `data/snapshot.json`. The data is
-made up: never keep it. The rest of `page.json` and the handler are in `apps.md`.
+Each is a whole app of files (`apps.md`) for `apps/<name>/`. `sample.sql` is made up, for tests.
 
 ## numbers
-
+`app.blocks`
 ```
-root = Page("Shop sales", [numbers, main], updated: data.updated_at, actions: [
-  Button("Close the month", "close_month", icon: "check", confirm: "Close this month and start the next one?"),
+root = Page("Shop sales", [numbers, main], actions: [
+  Button("Close the month", "close_month", icon: "check", confirm: "Close this month?"),
 ])
 numbers = Grid([
-  Stat("Revenue", money(data.revenue), delta: percent(data.revenue_change), trend: data.months, trendBy: "revenue"),
-  Stat("Orders", number(data.orders), trend: data.months, trendBy: "orders"),
-  Stat("Average order", money(data.average)),
-  Stat("Returned", percent(data.returned)),
+  Stat("Revenue", money(data.now.revenue), delta: percent(data.now.change), trend: data.months, trendBy: "revenue"),
+  Stat("Orders", number(data.now.orders), trend: data.months, trendBy: "orders"),
+  Stat("Average order", money(data.now.average)),
+  Stat("Returned", percent(data.now.returned)),
 ], cols: 4)
 main = Grid([chart, side], cols: 3, gap: "large")
 chart = Section("Revenue and target", [
@@ -32,30 +30,46 @@ chart = Section("Revenue and target", [
 side = Section("To check", [List(data.checks, check, empty: "All checked", limit: 6)])
 check = Row([Text(item.title), Button("Done", "check_done", values: {id: item.id}, tone: "neutral")])
 ```
-```json
-{"close_month": {"description": "Closes the month and starts the next one", "askFirst": true, "input": {}},
-  "check_done": {"description": "Takes a line off the list", "askFirst": false,
-    "input": {"id": {"type": "integer", "required": true}}}}
+`queries.sql`
 ```
-```json
-{"updated_at": "2026-12-08T09:00:00Z", "revenue": 18420, "revenue_change": 0.08, "orders": 312,
-  "average": 59.04, "returned": 0.021,
-  "months": [
-    {"month": "Oct", "revenue": 15900, "target": 15500, "orders": 280},
-    {"month": "Nov", "revenue": 17050, "target": 16000, "orders": 303},
-    {"month": "Dec", "revenue": 18420, "target": 17000, "orders": 312}],
-  "checks": [{"id": 1, "title": "Order 2041 is paid twice"}, {"id": 2, "title": "Blue mugs are almost sold out"}]}
+-- name: now :one
+select sum(revenue) as revenue, sum(orders) as orders, sum(revenue) / sum(orders) as average, sum(returned) as returned,
+  sum(revenue) / (select revenue from month order by id desc limit 1 offset 1) - 1 as change
+from month where id = (select max(id) from month);
+-- name: months :many
+select month, revenue, target, orders from month order by id;
+-- name: checks :many
+select id, title from to_check order by id;
+```
+`actions.sql`
+```
+-- name: close_month () :ask "Month closed"
+-- Clears the checks
+delete from to_check;
+-- name: check_done (id: integer) :free "Done"
+-- Takes off one check
+delete from to_check where id = :id;
+```
+`tables.sql`
+```
+create table month (id integer primary key, month text not null, revenue real not null, target real not null, orders integer not null, returned real not null default 0);
+create table to_check (id integer primary key, title text not null);
+```
+`sample.sql`
+```
+insert into month (month, revenue, target, orders, returned) values ('Oct', 15900, 15500, 280, 0.03), ('Nov', 17050, 16000, 303, 0.025), ('Dec', 18420, 17000, 312, 0.021);
+insert into to_check (title) values ('Order 2041 is paid twice');
 ```
 
 ## records
-
+`app.blocks`
 ```
-root = Page("Customers", [numbers, main], updated: data.updated_at)
+root = Page("Customers", [numbers, main])
 numbers = Grid([
-  Stat("Customers", data.total),
-  Stat("Active", data.active),
-  Stat("Renew this month", data.soon),
-  Stat("Late", data.late),
+  Stat("Customers", data.totals.total),
+  Stat("Active", data.totals.active),
+  Stat("Renew this month", data.totals.soon),
+  Stat("Late", data.totals.late),
 ], cols: 4)
 main = Grid([table, new], cols: 3, gap: "large")
 table = Table(data.customers, [
@@ -71,58 +85,80 @@ new = Section("New customer", [Form("add_customer", [
   Date("renews", "Renews on", required: true),
 ], submit: "Add customer")])
 ```
-```json
-{"add_customer": {"description": "Adds a customer", "askFirst": false, "input": {
-    "name": {"type": "string", "required": true},
-    "owner": {"type": "string", "required": true},
-    "renews": {"type": "date", "required": true}}},
-  "renew": {"description": "Renews a customer for a year", "askFirst": false,
-    "input": {"id": {"type": "integer", "required": true}}}}
+`queries.sql`
 ```
-```json
-{"updated_at": "2026-12-08T09:00:00Z", "total": 2, "active": 1, "soon": 1, "late": 1, "owners": ["Asha Rao", "Ben Okoye"],
-  "customers": [
-    {"id": 1, "name": "Elm Bakery", "owner": "Asha Rao", "renews": "2027-03-01", "state": "Active"},
-    {"id": 2, "name": "Harbour Books", "owner": "Ben Okoye", "renews": "2026-12-01", "state": "Late"}]}
+-- name: totals :one
+select count(*) as total, count(*) filter (where state = 'Active') as active,
+  count(*) filter (where state = 'Late') as late,
+  count(*) filter (where renews < date('now', '+1 month')) as soon from customer;
+-- name: customers :many
+select id, name, owner, renews, state from customer order by renews, id;
+-- name: owners :many
+select distinct owner as value, owner as label from customer order by owner;
+```
+`actions.sql`
+```
+-- name: add_customer (name: text, owner: text, renews: date) :free "{name} added"
+-- A new customer
+insert into customer (name, owner, renews) values (:name, :owner, :renews);
+-- name: renew (id: integer) :free "Renewed"
+-- One year more
+update customer set renews = date(renews, '+1 year'), state = 'Active' where id = :id;
+```
+`tables.sql`
+```
+create table customer (id integer primary key, name text not null, owner text not null, renews date not null, state text not null default 'Active');
+```
+`sample.sql`
+```
+insert into customer (name, owner, renews, state) values ('Elm Bakery', 'Asha Rao', '2027-03-01', 'Active'), ('Harbour Books', 'Ben Okoye', '2026-12-01', 'Late');
 ```
 
 ## form
-
+`app.blocks`
 ```
-root = Page("Time off", [main], actions: [Link("Read the rules", "https://example.com/time-off")])
+root = Page("Time off", [main])
 main = Grid([ask, side], cols: 3, gap: "large")
-ask = Section("Your request", [Form("ask", [
+ask = Section("Your request", [Form("send_request", [
   Select("kind", "What for", ["Holiday", "Family", "Other"], required: true),
-  Date("from", "First day", required: true),
-  Date("to", "Last day", required: true),
+  Date("first_day", "First day", required: true),
+  Date("last_day", "Last day", required: true),
   Input("note", "Anything we should know", multiline: true),
 ], submit: "Send request")], span: 2)
 side = Column([help, sent])
 help = Section("Good to know", [
-  Stat("Days left", data.days_left),
+  Stat("Days left", data.days.remaining),
   Row([Icon("clock"), Text("You get an answer within two days.")]),
-  Row([Icon("calendar"), Text("Ask two weeks before a long holiday.")]),
 ])
 sent = Section("Your last requests", [List(data.requests, request, empty: "None yet", limit: 5)])
-request = Row([Text("{date(item.from)} to {date(item.to)}"), Badge(item.state, tone: {Approved: "success", _: "warning"})])
+request = Row([Text("{date(item.first_day)} to {date(item.last_day)}"), Badge(item.state, tone: {Approved: "success", _: "warning"})])
 ```
-```json
-{"ask": {"description": "Sends a request for time off", "askFirst": true, "input": {
-    "kind": {"type": "string", "required": true},
-    "from": {"type": "date", "required": true},
-    "to": {"type": "date", "required": true},
-    "note": {"type": "string"}}}}
+`queries.sql`
 ```
-```json
-{"days_left": 14, "requests": [
-    {"from": "2026-12-22", "to": "2026-12-31", "state": "Waiting"},
-    {"from": "2026-08-03", "to": "2026-08-14", "state": "Approved"}]}
+-- name: days :one
+select cast(25 - total(julianday(last_day) - julianday(first_day) + 1) as integer) as remaining from request where state = 'Approved';
+-- name: requests :many
+select first_day, last_day, state from request order by first_day desc;
+```
+`actions.sql`
+```
+-- name: send_request (kind: text, first_day: date, last_day: date, note: text = "") :ask "Request sent"
+-- Asks for time off
+insert into request (kind, first_day, last_day, note) values (:kind, :first_day, :last_day, :note);
+```
+`tables.sql`
+```
+create table request (id integer primary key, kind text not null, first_day date not null, last_day date not null, note text not null, state text not null default 'Waiting', check (last_day >= first_day));
+```
+`sample.sql`
+```
+insert into request (kind, first_day, last_day, note, state) values ('Holiday', '2026-08-03', '2026-08-14', '', 'Approved');
 ```
 
 ## work list
-
+`app.blocks`
 ```
-root = Page("Orders", [work], updated: data.updated_at, actions: [
+root = Page("Orders", [work], actions: [
   Dialog("New order", [Form("add_order", [
     Input("what", "What", required: true),
     Select("customer", "Customer", data.customers, required: true),
@@ -141,22 +177,29 @@ order = Detail(item.what, [
   KeyValue("Customer", item.customer),
   KeyValue("Due", date(item.due)),
   Text(item.note),
-  Form("save_note", [Input("note", "Note", value: item.note, multiline: true)], values: {id: item.id}, submit: "Save note"),
 ])
 ```
-```json
-{"add_order": {"description": "Adds an order", "askFirst": false, "input": {
-    "what": {"type": "string", "required": true},
-    "customer": {"type": "string", "required": true},
-    "note": {"type": "string"}}},
-  "pack_order": {"description": "Marks an order as packed", "askFirst": false,
-    "input": {"id": {"type": "integer", "required": true}}},
-  "save_note": {"description": "Changes the note of an order", "askFirst": false, "input": {
-    "id": {"type": "integer", "required": true}, "note": {"type": "string"}}}}
+`queries.sql`
 ```
-```json
-{"updated_at": "2026-12-08T09:00:00Z", "customers": ["Elm Bakery", "Harbour Books"], "orders": [
-    {"id": 1, "what": "40 paper bags", "customer": "Elm Bakery", "due": "2026-12-05", "state": "Late", "note": "Blue ones"},
-    {"id": 2, "what": "Gift cards", "customer": "Harbour Books", "due": "2026-12-15", "state": "Open", "note": "With the new logo"},
-    {"id": 3, "what": "Book stands", "customer": "Harbour Books", "due": "2026-12-01", "state": "Packed", "note": "Six of them"}]}
+-- name: orders :many
+select id, what, customer, due, state, note from orders order by state = 'Packed', due, id;
+-- name: customers :many
+select distinct customer as value, customer as label from orders order by customer;
+```
+`actions.sql`
+```
+-- name: add_order (what: text, customer: text, note: text = "") :free "Order added"
+-- Due in a week
+insert into orders (what, customer, note, due) values (:what, :customer, :note, date('now', '+7 days'));
+-- name: pack_order (id: integer) :free "Packed"
+-- Marks it packed
+update orders set state = 'Packed' where id = :id;
+```
+`tables.sql`
+```
+create table orders (id integer primary key, what text not null, customer text not null, due date not null, state text not null default 'Open', note text not null default '');
+```
+`sample.sql`
+```
+insert into orders (what, customer, due, state, note) values ('40 paper bags', 'Elm Bakery', '2026-12-05', 'Late', 'Blue ones'), ('Book stands', 'Harbour Books', '2026-12-01', 'Packed', 'Six of them');
 ```

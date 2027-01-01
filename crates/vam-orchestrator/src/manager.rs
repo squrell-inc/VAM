@@ -129,6 +129,9 @@ struct SuspendedBoot {
     settled: std::sync::atomic::AtomicBool,
     /// The session that boots from it.
     session_id: String,
+    /// Set when the kept disk is the run's own parked one and its guide has other rules for
+    /// apps than this session was given (FA-R207).
+    older_rules: Option<crate::app_rules::OlderRules>,
     /// What `app-data.json` said about the session's own image, while the kept disk is in its
     /// place.
     fresh_app_data: std::sync::Mutex<Option<vam_storage::app_data_state::HeldData>>,
@@ -149,7 +152,45 @@ impl SuspendedBoot {
             .fresh_app_data
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(fresh);
-        place_kept_disk(&self.prepared.disk, image).inspect_err(|_| self.put_app_data_back())
+        self.note_kept_rules()
+            .and_then(|()| place_kept_disk(&self.prepared.disk, image))
+            .inspect_err(|_| {
+                self.put_app_data_back();
+                self.note_fresh_rules();
+            })
+    }
+
+    /// Before an older guide becomes the session's: notes its rules, so that the machine is not
+    /// kept for a run that gets other ones, and keeps its image out of the templates, which are
+    /// keyed by the host's newer skills.
+    fn note_kept_rules(&self) -> Result<(), String> {
+        let Some(older) = &self.older_rules else {
+            return Ok(());
+        };
+        let layout = vam_storage::Drive9Layout::new(self.drive9_root.clone());
+        std::fs::write(layout.no_template_path(&self.session_id), "")
+            .map_err(|e| format!("no-template mark: {e}"))?;
+        self.store
+            .set_noted_app_rules(&self.session_id, older.kept.as_deref())
+            .map_err(|e| format!("rules of the kept disk: {e}"))
+    }
+
+    /// The session's own image is back: what [`Self::note_kept_rules`] did is undone.
+    fn note_fresh_rules(&self) {
+        let Some(older) = &self.older_rules else {
+            return;
+        };
+        let layout = vam_storage::Drive9Layout::new(self.drive9_root.clone());
+        // On a failure the session stays as for the kept disk, which only costs a cold start.
+        let noted = self
+            .store
+            .set_noted_app_rules(&self.session_id, older.fresh.as_deref());
+        match noted {
+            Ok(()) => {
+                let _ = std::fs::remove_file(layout.no_template_path(&self.session_id));
+            }
+            Err(e) => tracing::warn!(session = %self.session_id, "rules not noted again: {e}"),
+        }
     }
 
     fn put_app_data_back(&self) {
@@ -379,6 +420,11 @@ async fn prepare_suspended_boot(
     };
     match prepared {
         Ok(Ok(Some(prepared))) => Some(SuspendedBoot {
+            // A between-runs machine passed `check_kept_skills`: its rules are this session's.
+            older_rules: between_runs
+                .is_none()
+                .then(|| crate::app_rules::older_rules(store, &run_id, session_id))
+                .flatten(),
             run_id: run_id.clone(),
             receipt_run: receipt_run.clone(),
             prepared,
@@ -444,10 +490,10 @@ fn abandon_suspended_boot(
     boot.put_app_data_back();
     if let Some(aside) = placed {
         let _ = std::fs::remove_file(image);
-        if let Some(aside) = aside {
-            if let Err(e) = std::fs::rename(aside, image) {
-                tracing::error!("[suspend] could not put the session image back: {e}");
-            }
+        let back = aside.map_or(Ok(()), |aside| std::fs::rename(aside, image));
+        match back {
+            Ok(()) => boot.note_fresh_rules(),
+            Err(e) => tracing::error!("[suspend] could not put the session image back: {e}"),
         }
     }
     let _ = std::fs::remove_dir_all(&boot.mem_dir);
@@ -683,6 +729,10 @@ pub(crate) fn resolve_agent_identity(
             return Ok(AgentIdentity::Resolved(urn));
         }
     }
+    // A machine in an app's own place has no agent, and no file is read to find one (TA-R12).
+    if store.is_app_place(workspace_id)? {
+        return Ok(AgentIdentity::Unresolved);
+    }
     if let Some(dir) = exact_seed_dir(&seed_label(store, session_id, workspace_id)) {
         if let Some(urn) = agent_urn_from_agent_json(&dir) {
             return Ok(AgentIdentity::Resolved(urn));
@@ -738,8 +788,14 @@ fn restore_head_from_snapshot_if_missing_at(
         return Ok(());
     };
 
+    let head = without_moved_data(
+        store,
+        &manifest_manager,
+        workspace_id,
+        &snapshot.drive9_manifest_hash,
+    )?;
     manifest_manager
-        .write_head(workspace_id, &snapshot.drive9_manifest_hash)
+        .write_head(workspace_id, &head)
         .map_err(|e| OrchestratorError::Core(format!("restore HEAD failed: {}", e)))?;
     // The snapshot may be older than the move of its apps' data (DS-R235).
     crate::data_sets::moving::Mover::new(store, &layout)
@@ -755,6 +811,31 @@ fn restore_head_from_snapshot_if_missing_at(
         workspace_id, snapshot.snapshot_id, snapshot.drive9_manifest_hash
     );
     Ok(())
+}
+
+/// The list to restore HEAD from: `hash`, or, when it is from before an app moved out of the
+/// workspace, one without that app's data (team-apps TA-R17). Made before HEAD names anything, so
+/// that no stop leaves a HEAD with the data.
+fn without_moved_data(
+    store: &SqliteWorkflowStore,
+    manifests: &vam_storage::ManifestManager,
+    workspace_id: &str,
+    hash: &str,
+) -> Result<String, OrchestratorError> {
+    let moved = store.moved_data_folders(workspace_id)?;
+    if moved.is_empty() {
+        return Ok(hash.to_string());
+    }
+    let failed =
+        |e: vam_storage::Drive9Error| OrchestratorError::Core(format!("restore HEAD failed: {e}"));
+    let mut list = manifests.get_manifest(workspace_id, hash).map_err(failed)?;
+    let moved = moved.into_iter();
+    let old = moved.filter(|(_, at)| list.made_not_after(*at));
+    let folders: Vec<String> = old.map(|(folder, _)| folder).collect();
+    if !list.leave_out(&folders) {
+        return Ok(hash.to_string());
+    }
+    manifests.commit_manifest(&list).map_err(failed)
 }
 
 fn restore_head_from_snapshot_if_missing(
@@ -1733,6 +1814,34 @@ pub enum ManagerCommand {
     },
 }
 
+/// The way from a store back to its manager, for a host tool that has to start a machine
+/// (team-apps TA-R104, TA-R105). Weak both ways: it keeps neither the manager's loop nor the
+/// store alive.
+pub(crate) struct ManagerLink {
+    cmd_tx: mpsc::WeakSender<ManagerCommand>,
+    cid_allocator: Arc<CidAllocator>,
+    store: std::sync::Weak<SqliteWorkflowStore>,
+}
+
+impl SqliteWorkflowStore {
+    /// This store, shared, and its manager. `None` where no manager runs.
+    pub(crate) fn machines(&self) -> Option<(Arc<SqliteWorkflowStore>, SessionManager)> {
+        let link = self
+            .manager_link
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let link = link.as_ref()?;
+        let store = link.store.upgrade()?;
+        let manager = SessionManager {
+            cmd_tx: link.cmd_tx.upgrade()?,
+            cid_allocator: link.cid_allocator.clone(),
+            space_moves: store.space_moves.clone(),
+            store: store.clone(),
+        };
+        Some((store, manager))
+    }
+}
+
 #[derive(Clone)]
 pub struct SessionManager {
     cmd_tx: mpsc::Sender<ManagerCommand>,
@@ -1748,6 +1857,14 @@ impl SessionManager {
         _vmm_factory: VmmFactory,
     ) -> (Self, mpsc::Receiver<ManagerCommand>) {
         let (cmd_tx, cmd_rx) = mpsc::channel(100);
+        *store
+            .manager_link
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(ManagerLink {
+            cmd_tx: cmd_tx.downgrade(),
+            cid_allocator: cid_allocator.clone(),
+            store: Arc::downgrade(&store),
+        });
         (
             Self {
                 space_moves: store.space_moves.clone(),
@@ -2283,6 +2400,10 @@ async fn handle_create_session(
         return Err(err);
     }
 
+    // A machine in an app's own place gets nothing of the owner's workspaces, so no files of the
+    // owner's connectors (team-apps, "Safety").
+    let in_place = store.is_app_place(&workspace_id)?;
+
     reclaim_stale_workspace_lock(&store, &workspace_id, &session_id);
     let mut workspace_lease = WorkspaceLeaseGuard::new(
         workspace_manager.clone(),
@@ -2308,6 +2429,10 @@ async fn handle_create_session(
     let seed_label = seed_label(&store, &session_id, &workspace_id);
     let seed_dir_for_materialize = resolve_seed_dir(&seed_label);
 
+    // The company's rules for apps (FA-R204), read once, so both places that write the guide give
+    // the same text (FA-R207).
+    let app_rules = crate::app_rules::noted_for_session(&store, &session_id);
+
     // Which skill each folder holds: a company's key works only through some skills (KT-R427).
     let mut staged_skills = std::collections::HashMap::new();
     let catalog_skills = {
@@ -2321,13 +2446,15 @@ async fn handle_create_session(
         // guest catalog can `load_skill` them (seed_hsp after materialize is host-only).
         let web_enabled = crate::web_admission::session_web_enabled(&store, &session_id, None);
         crate::hsp_store::seed_hsp_skills(&overlay_root, &store, web_enabled)?;
-        crate::pages_skill::seed_or_log(&overlay_root);
-        crate::mcp_registry::seed_mcp_skills(
-            &overlay_root,
-            &store,
-            &session_id,
-            &mcp_session_owner,
-        )?;
+        crate::pages_skill::seed_or_log(&overlay_root, &app_rules);
+        if !in_place {
+            crate::mcp_registry::seed_mcp_skills(
+                &overlay_root,
+                &store,
+                &session_id,
+                &mcp_session_owner,
+            )?;
+        }
 
         if let Some(agent_urn) = store.find_agent_urn_for_session(&session_id)? {
             let session_owner = store
@@ -2470,6 +2597,12 @@ async fn handle_create_session(
             merge_shared(&timer_materialize, materialize_steps);
 
             app_data.put_in(quota)?;
+            crate::app_place::make_app_folder(
+                &store_app_data,
+                &workspace_manager_materialize,
+                &workspace_id_clone2,
+                &session_id_clone2,
+            )?;
             match crate::app_data::refused_folders(
                 &workspace_manager_materialize,
                 &workspace_id_clone2,
@@ -2525,7 +2658,10 @@ async fn handle_create_session(
             // for these rewrites (a non-root vamd gets EACCES otherwise; root does not).
             let mcp_plan = vam_storage::with_skills_writable(&skills_dir, || {
                 crate::hsp_store::seed_hsp_skills(&skills_dir, &store_catalog, web_enabled)?;
-                crate::pages_skill::seed_or_log(&skills_dir);
+                crate::pages_skill::seed_or_log(&skills_dir, &app_rules);
+                if in_place {
+                    return Ok(Vec::new());
+                }
                 crate::mcp_registry::seed_mcp_skills(
                     &skills_dir,
                     &store_catalog,
@@ -4618,6 +4754,7 @@ mod tests {
             settled: std::sync::atomic::AtomicBool::new(false),
             session_id: "s-new".to_string(),
             fresh_app_data: Default::default(),
+            older_rules: None,
         };
         // A sealed file in the snapshot's own folder, under the fixture's root.
         let snapshot = crate::suspend::snapshot_dir(dir.path(), "run-y");
@@ -4692,6 +4829,7 @@ mod tests {
             settled: std::sync::atomic::AtomicBool::new(false),
             session_id: "s-new".to_string(),
             fresh_app_data: Default::default(),
+            older_rules: None,
         };
         let image = files.join("session.ext4");
         std::fs::write(&image, b"fresh").unwrap();
@@ -4745,6 +4883,112 @@ mod tests {
         assert_eq!(node.versions(&page).len(), 2);
         node.write("s-1", "notes.md", b"changed");
         assert!(!same_files(), "an ordinary file still counts");
+    }
+
+    #[test]
+    fn a_suspended_run_that_wakes_under_other_rules_notes_what_its_disk_has() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(SqliteWorkflowStore::in_memory().unwrap());
+        for session in ["s-parked", "s-new"] {
+            store
+                .create_session(session, None, session, session, "storage-default")
+                .unwrap();
+        }
+        store
+            .persist_run_spec_with_owner("run-1", "{}", Some("s-parked"), "a", None, "", "")
+            .unwrap();
+        // A run that waits on an approval on the session it is parked on.
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute_batch(
+                "PRAGMA foreign_keys = OFF;
+                 UPDATE runs SET state = 'PAUSED' WHERE run_id = 'run-1';
+                 INSERT INTO approvals (request_id, run_id, step_id, attempt_id,
+                    checkpoint_digest, continuation_generation, published, session_id)
+                 VALUES ('a-1', 'run-1', 's', 't', 'c', 0, 1, 's-parked')",
+            )
+            .unwrap();
+        crate::suspend::begin_park_write(
+            &store,
+            dir.path(),
+            &crate::suspend::NewSnapshot {
+                run_id: "run-1",
+                between_runs: None,
+                golden_key: "k",
+                workspace_head: "",
+                vm_size: "2x512",
+                expires_at: i64::MAX,
+            },
+            0,
+            "s-parked",
+        )
+        .unwrap();
+        crate::suspend::record_app_data(
+            &store,
+            "run-1",
+            &vam_storage::app_data_state::HeldData::default(),
+        )
+        .unwrap();
+        let note = |session: &str, rules: &str| store.note_app_rules(session, rules).unwrap();
+        let noted = |session: &str| store.noted_app_rules(session).unwrap();
+        let older = || crate::app_rules::older_rules(&store, "run-1", "s-new");
+
+        note("s-parked", "Euros only.");
+        note("s-new", "Euros only.");
+        assert!(older().is_none(), "the usual case");
+        // A parked session that can't be told counts as other rules.
+        assert_eq!(
+            crate::app_rules::older_rules(&store, "run-none", "s-new")
+                .and_then(|o| o.kept)
+                .as_deref(),
+            Some("unknown")
+        );
+
+        note("s-new", "Rupees only.");
+        let (kept, fresh) = (noted("s-parked"), noted("s-new"));
+        let layout = vam_storage::Drive9Layout::new(dir.path().to_path_buf());
+        std::fs::create_dir_all(layout.session_dir("s-new")).unwrap();
+        let mark = layout.no_template_path("s-new");
+        let image = dir.path().join("session.ext4");
+        std::fs::write(&image, b"fresh").unwrap();
+        let boot = SuspendedBoot {
+            run_id: "run-1".to_string(),
+            receipt_run: "run-1".to_string(),
+            prepared: crate::suspend::Prepared {
+                row: crate::suspend::get(&store, "run-1").unwrap().unwrap(),
+                memory: dir.path().join("vm_mem.bin"),
+                state: dir.path().join("vm_state.bin"),
+                disk: dir.path().join("disk.ext4"),
+                age_secs: 1,
+            },
+            mem_dir: dir.path().join("mem"),
+            rootfs: dir.path().join("rootfs.ext4"),
+            store: store.clone(),
+            drive9_root: dir.path().to_path_buf(),
+            settled: std::sync::atomic::AtomicBool::new(false),
+            session_id: "s-new".to_string(),
+            fresh_app_data: Default::default(),
+            older_rules: older(),
+        };
+        // No disk to place: the session's own image stays, and so does what is noted for it.
+        assert!(boot.place_disk(&image).is_err());
+        assert_eq!((noted("s-new"), mark.exists()), (fresh.clone(), false));
+
+        std::fs::write(&boot.prepared.disk, b"kept").unwrap();
+        let aside = boot.place_disk(&image).unwrap().unwrap();
+        assert_eq!((noted("s-new"), mark.exists()), (kept, true));
+
+        // The restore fails: the fresh image goes back, with today's rules.
+        abandon_suspended_boot(
+            &store,
+            &boot,
+            Some(Some(aside.as_path())),
+            &image,
+            &crate::suspend::Refusal::LoadFailed,
+        );
+        assert_eq!((noted("s-new"), mark.exists()), (fresh, false));
     }
 
     #[test]
@@ -4802,6 +5046,7 @@ mod tests {
             settled: std::sync::atomic::AtomicBool::new(false),
             session_id: "s-new".to_string(),
             fresh_app_data: Default::default(),
+            older_rules: None,
         };
         std::fs::create_dir_all(&boot.mem_dir).unwrap();
         std::fs::write(&boot.prepared.memory, b"plain").unwrap();
@@ -5162,6 +5407,57 @@ mod tests {
             manifest_manager.read_head("ws-2").unwrap().as_deref(),
             Some(snap_hash)
         );
+    }
+
+    /// Team-apps TA-R17: a snapshot from before an app moved out gives HEAD without the app's
+    /// data, and one from after keeps what an agent wrote under the old name.
+    #[test]
+    fn a_snapshot_from_before_a_move_is_restored_without_the_apps_data() {
+        const AT: i64 = 2_000;
+        let dir = tempfile::tempdir().unwrap();
+        let store = SqliteWorkflowStore::in_memory().expect("store should initialize");
+        let layout = vam_storage::Drive9Layout::new(dir.path());
+        let chunks = vam_storage::ChunkStore::new(layout.clone());
+        let manifests = vam_storage::ManifestManager::new(layout.clone(), chunks.clone());
+        for (space, at, data) in [
+            ("ws-before", AT - 5, false),
+            ("ws-same", AT, false),
+            ("ws-after", AT + 5, true),
+        ] {
+            let link = crate::app_place::Link {
+                space_id: space.to_string(),
+                path: "apps/bills".to_string(),
+                page_id: format!("pg-{space}"),
+                base_version: 1,
+                made_at: AT,
+            };
+            crate::app_place::add_link_in(&store.spaces_conn().unwrap(), &link).unwrap();
+            let mut list = vam_storage::MerkleManifest::new(space.to_string(), None);
+            list.created_at = at.to_string();
+            for path in ["workspace/apps/bills/data/a", "workspace/notes.md"] {
+                list.files.push(vam_storage::ManifestFile {
+                    path: path.to_string(),
+                    size_bytes: 1,
+                    mode_permissions: 0o100_644,
+                    chunks: vec![chunks.put_chunk(b"x").unwrap()],
+                });
+            }
+            let hash = manifests.commit_manifest(&list).unwrap();
+            let mut meta = snapshot_meta(space, &hash);
+            meta.snapshot_id = format!("snap-{space}");
+            store.record_snapshot(&meta).unwrap();
+
+            restore_head_from_snapshot_if_missing_at(&store, space, dir.path()).unwrap();
+            let head = manifests.read_head(space).unwrap().unwrap();
+            let head = manifests.get_manifest(space, &head).unwrap();
+            let paths: Vec<&str> = head.files.iter().map(|f| f.path.as_str()).collect();
+            assert_eq!(
+                paths.contains(&"workspace/apps/bills/data/a"),
+                data,
+                "{space}"
+            );
+            assert!(paths.contains(&"workspace/notes.md"), "{space}");
+        }
     }
 
     #[test]

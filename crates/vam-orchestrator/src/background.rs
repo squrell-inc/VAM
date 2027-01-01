@@ -3530,8 +3530,8 @@ mod tests {
             .map(|r| r.run_id)
     }
 
-    #[test]
-    fn apply_moves_head_last_and_retries() {
+    #[tokio::test]
+    async fn apply_moves_head_last_and_retries() {
         let (store, space) = world();
         let dir = tempfile::tempdir().unwrap();
         let (layout, base, _) = layout_with_files(dir.path(), &space);
@@ -3566,7 +3566,7 @@ mod tests {
             apply::apply_one(&store, &layout, &job.job_id),
             apply::Outcome::Waiting
         );
-        assert_eq!(apply::apply_pending_with(&store, &layout), 0);
+        assert_eq!(apply_now(&store, &layout).await, 0);
         assert_eq!(
             manifests_of(&layout).read_head(&space).unwrap().as_deref(),
             Some(base.as_str())
@@ -3874,8 +3874,85 @@ mod tests {
         );
     }
 
-    #[test]
-    fn apply_pending_applies_each_approved_job_and_skips_the_rest() {
+    /// One apply pass on a node where no app is awake.
+    async fn apply_now(store: &SqliteWorkflowStore, layout: &vam_storage::Drive9Layout) -> usize {
+        let none = crate::app_idle::made_up::Machines::stuck();
+        apply::apply_pending_with(store, layout, &Default::default(), &none).await
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_apply_puts_the_apps_machine_away_and_writes_only_when_it_is_gone() {
+        use crate::app_idle::made_up::Machines;
+        use crate::session::ObservedState;
+        let (store, space) = world();
+        let store = std::sync::Arc::new(store);
+        let dir = tempfile::tempdir().unwrap();
+        let (layout, base, _) = layout_with_files(dir.path(), &space);
+        let job = approve_review(&store, &layout, &job_in_review(&store, &layout));
+        store
+            .create_app_session("s-app", "k-app", "vm-app", &space, "u1", 64)
+            .unwrap();
+        let head = || manifests_of(&layout).read_head(&space).unwrap().unwrap();
+        let queues = crate::app_queue::SpaceQueues::default();
+        let machines = {
+            let store = store.clone();
+            Machines::new(move |id| store.update_observed_state(id, ObservedState::Terminated))
+        };
+        let state = || {
+            store
+                .get_background_job(&job.job_id)
+                .unwrap()
+                .unwrap()
+                .state
+        };
+
+        // A press that does not end in time.
+        let press = queues.call_turn(&space).await.unwrap();
+        assert_eq!(
+            apply::apply_pending_with(&store, &layout, &queues, &machines).await,
+            0
+        );
+        drop(press);
+        // A machine that stays.
+        let stuck = Machines::stuck();
+        assert_eq!(
+            apply::apply_pending_with(&store, &layout, &queues, &stuck).await,
+            0
+        );
+        // A run of vamd's own on the app's machine.
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO runs (run_id, state, revision, session_id) \
+                 VALUES ('sys-1', 'PAUSED', 1, 's-app')",
+                [],
+            )
+            .unwrap();
+        assert_eq!(
+            apply::apply_pending_with(&store, &layout, &queues, &machines).await,
+            0
+        );
+        assert!(machines.ended().is_empty());
+        assert_eq!(
+            (head(), state()),
+            (base.clone(), STATE_APPLYING.to_string())
+        );
+        assert_eq!(reserved_by(&store, &space), None);
+        store.update_run_state("sys-1", "SUCCEEDED").unwrap();
+
+        assert_eq!(
+            apply::apply_pending_with(&store, &layout, &queues, &machines).await,
+            1
+        );
+        assert_eq!(machines.ended(), ["s-app"]);
+        assert_ne!(head(), base);
+        assert!(!queues.is_held(&space));
+    }
+
+    #[tokio::test]
+    async fn apply_pending_applies_each_approved_job_and_skips_the_rest() {
         let (store, space) = world();
         let dir = tempfile::tempdir().unwrap();
         let (layout, _, _) = layout_with_files(dir.path(), &space);
@@ -3885,7 +3962,7 @@ mod tests {
             write_in(&layout, &job.copy_space_id, "workspace/second.txt", "two");
             reach_review(&store, &layout, &job, "ok")
         };
-        assert_eq!(apply::apply_pending_with(&store, &layout), 1);
+        assert_eq!(apply_now(&store, &layout).await, 1);
         assert_eq!(
             store
                 .get_background_job(&approved.job_id)
@@ -4846,6 +4923,90 @@ mod tests {
         }
         assert!(copy.contains_key("workspace/report.txt"));
         assert_eq!(versions(&layout, &page), 2);
+    }
+
+    /// Shares the app of a main Space, which moves it into its own place.
+    fn move_out(
+        store: &std::sync::Arc<SqliteWorkflowStore>,
+        layout: &vam_storage::Drive9Layout,
+        page: &str,
+    ) {
+        let changes = crate::page_data::turn::Changes {
+            store: store.clone(),
+            layout: layout.clone(),
+            queues: Box::leak(Box::default()),
+            machines: crate::app_idle::made_up::Machines::stuck(),
+        };
+        // The test's apps are of `alice`; a share needs the app and its workspace to be one
+        // person's.
+        let owner = "UPDATE pages SET owner_user_id = 'u1'";
+        store.pages_conn().unwrap().execute_batch(owner).unwrap();
+        let row = store.get_page_any_owner(page).unwrap().unwrap();
+        let old = row.space_id.clone();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime
+            .block_on(changes.share(row, crate::page_share::Audience::without_levels("org", &[])))
+            .unwrap();
+        let now = store.get_page_any_owner(page).unwrap().unwrap();
+        assert_ne!(now.space_id, old);
+    }
+
+    /// Team-apps TA-R19: the app moved into its own place while the copy was out, so the register
+    /// names it in the main Space no more.
+    #[test]
+    fn a_copy_from_before_a_move_brings_no_data_back() {
+        let (store, space) = world();
+        let store = std::sync::Arc::new(store);
+        let dir = tempfile::tempdir().unwrap();
+        let (layout, _, _) = layout_with_files(dir.path(), &space);
+        let page = space_with_an_app(&store, &layout, &space);
+        let job = start_job(&store, &layout, "call-1", None);
+        for (path, body) in [
+            ("workspace/report.txt", "the report"),
+            ("workspace/apps/bills/data/a.txt", "test"),
+            ("workspace/apps/bills/data/junk.txt", "test"),
+        ] {
+            write_in(&layout, &job.copy_space_id, path, body);
+        }
+        move_out(&store, &layout, &page);
+        let job = reach_review(&store, &layout, &job, "Wrote the report.");
+        let listed = job.changed_files.as_deref().unwrap();
+        assert!(!listed.contains("/data/"), "{listed}");
+        approve_review(&store, &layout, &job);
+        assert_eq!(
+            apply::apply_one(&store, &layout, &job.job_id),
+            apply::Outcome::Applied(1)
+        );
+        assert!(head_files(&layout, &space).contains_key("workspace/report.txt"));
+        assert!(data_paths(&layout, &space).is_empty());
+        assert_eq!(versions(&layout, &page), 1);
+    }
+
+    /// Team-apps TA-R19: a copy made after the move has ordinary files under the old name.
+    #[test]
+    fn a_copy_from_after_a_move_keeps_its_own_data_folder() {
+        let (store, space) = world();
+        let store = std::sync::Arc::new(store);
+        let dir = tempfile::tempdir().unwrap();
+        let (layout, _, _) = layout_with_files(dir.path(), &space);
+        let page = space_with_an_app(&store, &layout, &space);
+        move_out(&store, &layout, &page);
+        let data = "workspace/apps/bills/data/a.txt";
+        write_in(&layout, &space, data, "mine");
+        let job = start_job(&store, &layout, "call-1", None);
+        write_in(&layout, &job.copy_space_id, data, "theirs");
+        let job = reach_review(&store, &layout, &job, "Changed my file.");
+        let listed = job.changed_files.as_deref().unwrap();
+        assert!(listed.contains(data), "{listed}");
+        approve_review(&store, &layout, &job);
+        assert_eq!(
+            apply::apply_one(&store, &layout, &job.job_id),
+            apply::Outcome::Applied(1)
+        );
+        assert_eq!(
+            head_files(&layout, &space)[data],
+            chunk_of(&layout, "theirs")
+        );
     }
 
     /// DS-R334: the app was deleted while a copy waited for its review.

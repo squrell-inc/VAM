@@ -15,6 +15,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use vam_inference::{ModelCatalog, ModelCatalogEntry};
+use vam_spec::v1::ModelPreference;
 
 pub const RESULTS_FILE: &str = "bench-results.json";
 /// The grid report a `--grid` run writes beside the results (HH-R98).
@@ -136,10 +137,30 @@ pub fn check_models(
 /// The catalog entry that routes `model` through `provider`.
 fn route_entry(catalog: &ModelCatalog, model: &str, provider: &str) -> Option<ModelCatalogEntry> {
     if provider == PROVIDER_VERCEL {
-        catalog.gateway_entry(model)
+        gateway_route(catalog, model)
     } else {
         catalog.get(model).cloned()
     }
+}
+
+/// Gateway ids newer than the catalog that a bench may run: the node serves each as a gateway id.
+const GATEWAY_ONLY: [&str; 1] = ["anthropic/claude-sonnet-5.6"];
+
+/// How the node serves a gateway id: the catalog's gateway entry, else, for a model in
+/// `GATEWAY_ONLY`, the free entry the node makes up for a `vercel` run (`ModelCatalog::resolve`).
+/// Its cost comes from `bench/prices.json`, as every bench cost does.
+pub(crate) fn gateway_route(catalog: &ModelCatalog, model: &str) -> Option<ModelCatalogEntry> {
+    catalog.gateway_entry(model).or_else(|| {
+        if !GATEWAY_ONLY.contains(&model) {
+            return None;
+        }
+        let pref = ModelPreference {
+            provider: PROVIDER_VERCEL.to_string(),
+            model_name: model.to_string(),
+            ..Default::default()
+        };
+        catalog.resolve(Some(&pref), None).ok()
+    })
 }
 
 // ---- prices ----------------------------------------------------------------------------------
@@ -569,6 +590,11 @@ pub fn rows_asked(
             let mut prompt = crate::usage::PromptSize::default();
             ts.iter().for_each(|t| prompt.merge(&t.measure.prompt));
             row["promptPerCall"] = prompt.per_call();
+            // For a Claude model always, so that zero shows; else only when reported (ME-R707).
+            let dropped: u64 = ts.iter().map(|t| t.measure.thinking_dropped).sum();
+            if dropped > 0 || model.starts_with("anthropic/") || model.starts_with("claude-") {
+                row["thinkingDropped"] = json!(dropped);
+            }
             if let Some(v) = &variant {
                 row["variant"] = json!(v);
                 row["gridPinned"] = json!(ts.iter().any(|t| t.grid_pinned));
@@ -848,10 +874,151 @@ pub fn cap_check(spent: i64, trial: Option<i64>, cap_micro: i64) -> Result<i64, 
 
 /// `--max-usd` as micro-USD: finite and above zero.
 pub fn parse_max_usd(v: f64) -> Result<i64, String> {
+    parse_usd("--max-usd", v)
+}
+
+/// A USD flag as micro-USD: finite and above zero.
+pub fn parse_usd(flag: &str, v: f64) -> Result<i64, String> {
     if !v.is_finite() || v <= 0.0 {
-        return Err(format!("--max-usd must be above 0 (got {v})"));
+        return Err(format!("{flag} must be above 0 (got {v})"));
     }
     Ok((v * 1_000_000.0).round() as i64)
+}
+
+/// Why a running trial must be stopped (`--stop-run-usd`, full-apps FA-R430): the calls of its
+/// runs so far cost `limit_micro` or more (`stop-run-usd`), or one has no known cost
+/// (`cost-missing`). The cost is the rows' own (`usage::measure`). The mock costs nothing.
+///
+/// With a `bound` the run is also stopped once two more calls could pass `bound.run_micro`: the
+/// stop acts on recorded calls, so one more may be out and the next one may start before it.
+pub fn run_stop_reason(
+    runs: &[RunInput],
+    limit_micro: i64,
+    bound: Option<&CallBound>,
+) -> Option<&'static str> {
+    let m = measure(runs, 0);
+    if m.usage.calls == 0 || m.usage.estimated {
+        return None;
+    }
+    match m.usage.spend_micro {
+        None => Some("cost-missing"),
+        Some(c) if c >= limit_micro => Some("stop-run-usd"),
+        Some(c) => bound
+            .filter(|b| {
+                let next = b.next_call_micro(runs, false);
+                c.saturating_add(next.saturating_mul(2)) > b.run_micro
+            })
+            .map(|_| "stop-run-usd"),
+    }
+}
+
+/// A task's money guards (`model.money` in its scenario, full-apps FA-R430). A paid run has them
+/// whatever its flags say; the flags can only make them stricter.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Money {
+    /// A run is stopped once its recorded calls cost this much.
+    pub stop_run_usd: f64,
+    /// What one run may cost: no trial starts with less left.
+    pub run_usd: f64,
+    /// What one call may write, in USD: the node's output ceiling comes from it.
+    pub call_output_usd: f64,
+    /// All runs of the task together, over every dispatch.
+    pub total_usd: f64,
+}
+
+/// The most tokens a call of a guarded task may write, however cheap the model.
+const MAX_CALL_OUTPUT: i64 = 16_000;
+/// What a tool round is taken to add to the next prompt, besides what the model wrote.
+const TOOL_ROOM: i64 = 10_000;
+/// The prompt a run's first call is taken to have, before any is recorded.
+const FIRST_PROMPT: i64 = 30_000;
+
+/// The dearest one call of a guarded run can be.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallBound {
+    pub run_micro: i64,
+    pub output_tokens: i64,
+    pub model: String,
+}
+
+impl CallBound {
+    /// `money` for a paid run of `models`: the smallest output ceiling among them.
+    pub fn of(money: &Money, models: &[String]) -> Result<CallBound, String> {
+        let prices = Prices::shipped();
+        let call = parse_usd("callOutputUsd", money.call_output_usd)?;
+        let mut tightest: Option<(i64, &String)> = None;
+        for m in models {
+            let price = prices
+                .get(m)
+                .ok_or_else(|| format!("`{m}` has no price in bench/prices.json"))?;
+            let tokens = call.saturating_mul(1_000_000) / price.output.max(1);
+            let tokens = tokens.min(MAX_CALL_OUTPUT);
+            if tightest.is_none_or(|(t, _)| tokens < t) {
+                tightest = Some((tokens, m));
+            }
+        }
+        let (output_tokens, model) = tightest.ok_or("no model")?;
+        Ok(CallBound {
+            run_micro: parse_usd("runUsd", money.run_usd)?,
+            output_tokens,
+            model: model.clone(),
+        })
+    }
+
+    /// What the next call of these runs can cost: the last prompt read from the cache if at least
+    /// half of it was (never with `cold`), what was added since written to it, and a full answer.
+    pub fn next_call_micro(&self, runs: &[RunInput], cold: bool) -> i64 {
+        let prices = Prices::shipped();
+        let of = |model: &str, prompt: i64, cached: i64, new: i64| {
+            let price = prices.get(model).or_else(|| prices.get(&self.model))?;
+            let cached = if cold || cached.saturating_mul(2) < prompt {
+                0
+            } else {
+                prompt
+            };
+            let written = prompt - cached + new;
+            let cost = price.cost(&CallTokens {
+                prompt: cached + written,
+                cached,
+                written,
+                output: self.output_tokens,
+                cache_unknown: false,
+            });
+            Some(i64::try_from(cost / 1_000_000).unwrap_or(i64::MAX))
+        };
+        runs.iter()
+            .filter_map(|r| {
+                let last = r
+                    .events
+                    .iter()
+                    .rev()
+                    .find(|e| crate::usage::event_is(e, "inference.completed"))?;
+                let p = crate::usage::payload(last);
+                let n = |k: &str| crate::usage::int(&p[k]);
+                of(
+                    p["modelName"].as_str().unwrap_or_default(),
+                    n("promptTokens"),
+                    n("cachedTokens"),
+                    n("completionTokens") + TOOL_ROOM,
+                )
+            })
+            .max()
+            .or_else(|| of(&self.model, FIRST_PROMPT, 0, 0))
+            .unwrap_or(self.run_micro)
+    }
+}
+
+/// `--reserve-usd`: a trial starts only when that much of `--max-usd` is left.
+pub fn reserve_check(spent: i64, cap_micro: i64, reserve_micro: i64) -> Result<(), CapStop> {
+    if cap_micro.saturating_sub(spent) < reserve_micro {
+        Err(CapStop {
+            reason: "reserve-usd",
+            spend_micro: spent,
+        })
+    } else {
+        Ok(())
+    }
 }
 
 /// Refuses anything that must never be published: mock, recorded, synthetic, stopped at a cap,
@@ -1267,6 +1434,15 @@ mod tests {
         t.variant = Some(v.into());
         t.grid_pinned = pinned;
         t
+    }
+
+    #[test]
+    fn a_claude_row_shows_zero_thinking_dropped() {
+        let row =
+            |m: &str| rows(&[trial("a", m, true, Some(1), 1)], &ModelCatalog::new())[0].clone();
+        assert_eq!(row("anthropic/claude-haiku-5.5")["thinkingDropped"], 0);
+        assert_eq!(row("claude-opus-5.5")["thinkingDropped"], 0);
+        assert!(row("zai/glm-5.3-flash")["thinkingDropped"].is_null());
     }
 
     #[test]
@@ -2034,6 +2210,130 @@ mod tests {
         assert_eq!(cap_cost_micro(&t.measure), None);
     }
 
+    /// One made-up `inference.completed`: `output` tokens at Sonnet's 10 USD a million.
+    fn call(model: &str, prompt: i64, output: i64) -> Value {
+        json!({ "eventType": "vam.v1.inference.completed", "payload": { "data": {
+            "modelName": model, "promptTokens": prompt, "completionTokens": output,
+        }}})
+    }
+
+    fn stop_of(calls: &[Value]) -> Option<&'static str> {
+        let run = RunInput {
+            events: calls,
+            ..Default::default()
+        };
+        run_stop_reason(&[run], 900_000, None)
+    }
+
+    const PAID: Money = Money {
+        stop_run_usd: 0.9,
+        run_usd: 1.0,
+        call_output_usd: 0.08,
+        total_usd: 3.0,
+    };
+
+    /// FA-R430: the output ceiling is what 0.08 USD buys of the dearest model, at most 16,000.
+    #[test]
+    fn a_calls_output_ceiling_comes_from_the_price() {
+        let ids = |m: &[&str]| m.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let sonnet = "anthropic/claude-sonnet-5.6";
+        let of = |m: &[&str]| CallBound::of(&PAID, &ids(m)).map(|b| b.output_tokens);
+        assert_eq!(of(&[sonnet]), Ok(8_000));
+        assert_eq!(of(&["zai/glm-5.3"]), Ok(16_000));
+        assert_eq!(of(&["zai/glm-5.3", sonnet]), Ok(8_000));
+        assert!(of(&["acme/unpriced"]).is_err());
+    }
+
+    /// FA-R430: a run stops while two more calls still fit under 1 USD, far below 0.90 when the
+    /// prompt is large and not cached; a cut call is counted uncached.
+    #[test]
+    fn a_run_is_stopped_while_two_calls_still_fit() {
+        let m = "anthropic/claude-sonnet-5.6";
+        let bound = CallBound::of(&PAID, &[m.to_string()]).unwrap();
+        let cached = |prompt: i64, cached: i64, output: i64| {
+            json!({ "eventType": "vam.v1.inference.completed", "payload": { "data": {
+                "modelName": m, "promptTokens": prompt, "cachedTokens": cached,
+                "completionTokens": output,
+            }}})
+        };
+        let stop = |events: &[Value]| {
+            let run = RunInput {
+                events,
+                ..Default::default()
+            };
+            run_stop_reason(&[run], 900_000, Some(&bound))
+        };
+        // Cached: next = 50,000 read (5,000) + 11,000 written (27,500) + 8,000 out (80,000).
+        let last = cached(50_000, 50_000, 1_000);
+        let runs = [RunInput {
+            events: std::slice::from_ref(&last),
+            ..Default::default()
+        }];
+        assert_eq!(bound.next_call_micro(&runs, false), 112_500);
+        // Cold: 61,000 written (152,500) + 80,000.
+        assert_eq!(bound.next_call_micro(&runs, true), 232_500);
+        assert_eq!(bound.next_call_micro(&[], true), 155_000);
+        // `last` cost 0.015 USD: 0.750 before it leaves room for 2 * 0.1125, 0.780 does not.
+        assert_eq!(stop(&[call(m, 1000, 73_300), last.clone()]), None);
+        assert_eq!(stop(&[call(m, 1000, 76_300), last]), Some("stop-run-usd"));
+        // Not cached: next = 232,500, so the stop comes from about 0.53 on.
+        assert_eq!(stop(&[cached(50_000, 0, 1_000)]), None);
+        assert_eq!(
+            stop(&[call(m, 1000, 45_000), cached(50_000, 0, 1_000)]),
+            Some("stop-run-usd")
+        );
+    }
+
+    /// FA-R430: the calls add up, and the run is stopped from 0.90 USD on.
+    #[test]
+    fn a_run_is_stopped_from_ninety_cents_on() {
+        let m = "anthropic/claude-sonnet-5.6";
+        // 0.89 USD: 1000 prompt tokens (2,000 micro) and 88,800 written (888,000 micro).
+        assert_eq!(stop_of(&[call(m, 1000, 88_800)]), None);
+        let half = call(m, 500, 44_900);
+        assert_eq!(stop_of(std::slice::from_ref(&half)), None);
+        assert_eq!(stop_of(&[half.clone(), half]), Some("stop-run-usd"));
+        assert_eq!(stop_of(&[call(m, 1000, 89_800)]), Some("stop-run-usd"));
+        assert_eq!(stop_of(&[]), None);
+    }
+
+    /// FA-R430: a call without a known cost stops the run too; the mock costs nothing.
+    #[test]
+    fn a_call_without_a_known_cost_stops_the_run() {
+        for unknown in [
+            call("acme/unpriced", 10, 10),
+            call("anthropic/claude-sonnet-5.6", 0, 10),
+            call("", 10, 10),
+        ] {
+            assert_eq!(stop_of(&[unknown]), Some("cost-missing"));
+        }
+        assert_eq!(stop_of(&[call(MOCK_MODEL, 9_000_000, 9_000_000)]), None);
+    }
+
+    /// FA-R430: with 0.99 USD left of the cap, no trial starts.
+    #[test]
+    fn a_trial_starts_only_while_the_reserve_is_left() {
+        assert_eq!(reserve_check(2_000_000, 3_000_000, 1_000_000), Ok(()));
+        let stop = reserve_check(2_010_000, 3_000_000, 1_000_000).unwrap_err();
+        assert_eq!((stop.reason, stop.spend_micro), ("reserve-usd", 2_010_000));
+        assert!(reserve_check(3_500_000, 3_000_000, 1_000_000).is_err());
+    }
+
+    /// The paid run's model is newer than the catalog: the node serves it as a gateway id, and
+    /// the gates let it through at its list price.
+    #[test]
+    fn sonnet_5_6_runs_through_the_gateway_at_its_list_price() {
+        let catalog = ModelCatalog::new();
+        let id = "anthropic/claude-sonnet-5.6".to_string();
+        let entry = gateway_route(&catalog, &id).expect("served");
+        assert_eq!(
+            (entry.provider.as_str(), entry.model_name.as_str()),
+            ("vercel", id.as_str())
+        );
+        check_models(&[id], true, &catalog, true, PROVIDER_VERCEL).unwrap();
+        assert!(gateway_route(&catalog, "acme/unpriced").is_none());
+    }
+
     #[test]
     fn a_missing_cost_stops_the_run_and_the_mock_counts_tokens() {
         let s = cap_check(10, None, 1_000_000).unwrap_err();
@@ -2066,7 +2366,7 @@ mod tests {
     }
 
     /// The spec's table (MS-R1): id, input, cached input, cache write, output, date read.
-    const TABLE: [(&str, i64, i64, i64, i64, &str); 12] = [
+    const TABLE: [(&str, i64, i64, i64, i64, &str); 13] = [
         (
             "anthropic/claude-haiku-5.5",
             100_000,
@@ -2163,10 +2463,18 @@ mod tests {
             10_000_000,
             "2026-12-23",
         ),
+        (
+            "anthropic/claude-sonnet-5.6",
+            2_000_000,
+            100_000,
+            2_500_000,
+            10_000_000,
+            "2026-12-31",
+        ),
     ];
 
     #[test]
-    fn the_file_holds_the_twelve_models() {
+    fn the_file_holds_the_thirteen_models() {
         let p = Prices::parse(PRICES_JSON).unwrap();
         assert_eq!(p.0.len(), TABLE.len());
         for (id, input, cached_input, cache_write, output, read_on) in TABLE {

@@ -47,6 +47,18 @@ on:
         description: "Spend cap per job in USD (the runner stops starting trials past it)"
         required: false
         default: "2"
+      stop_run_usd:
+        description: "Stop a running trial once its calls cost this many USD, or one has no known cost (e.g. 0.90). Empty: no stop. Not with slices"
+        required: false
+        default: ""
+      reserve_usd:
+        description: "Start no trial unless this many USD of max_usd_per_job are left (e.g. 1). Empty: no reserve. Not with slices"
+        required: false
+        default: ""
+      spent_usd:
+        description: "The CRM from one message, paid: what its earlier dispatches spent in USD, as the last one printed it (0 for the first)"
+        required: false
+        default: ""
       scenarios:
         description: "Comma list of scenario ids (default: the 0.1.0 bench scenarios)"
         required: false
@@ -56,7 +68,7 @@ on:
         required: false
         default: ""
       slices:
-        description: "Public bench slice instead of scenarios: bfcl (e2e/public/bfcl-slice.yaml through the bench bridge). Empty: today's scenarios"
+        description: "Public bench slice instead of scenarios: bfcl (e2e/public/bfcl-slice.yaml through the bench bridge). memory: the small memory test without a machine (bench/memory/README.md). Empty: today's scenarios"
         required: false
         default: ""
       cases:
@@ -105,6 +117,7 @@ jobs:
           PROFILES: ${{ inputs.profiles || 'base' }}
           MODE: ${{ inputs.mode || 'on' }}
           MOCK: ${{ inputs.mock }}
+          SCENARIOS_IN: ${{ inputs.scenarios }}
         run: |
           if [ "$MODE" != "on" ]; then
             echo "::error::mode=$MODE is not available yet: the runner has no machine-off flag. Use mode=on."
@@ -116,12 +129,19 @@ jobs:
              | ($p | split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(. != "")))[] as $profile
              | {model: $model, profile: $profile}]')
           [ "$(jq length <<<"$matrix")" -gt 0 ] || { echo "::error::empty models or profiles"; exit 1; }
+          # The CRM from one message has one money total (full-apps FA-R430): one paid job a dispatch,
+          # and no "Re-run jobs", which would spend again from the same spent_usd.
+          if [ "$MOCK" != "true" ] && [[ "$SCENARIOS_IN" == *a-model-builds-a-crm-from-one-message* ]]; then
+            [ "$(jq length <<<"$matrix")" = 1 ] || { echo "::error::the CRM from one message takes one model and one profile a dispatch"; exit 1; }
+            [ "$GITHUB_RUN_ATTEMPT" = 1 ] || { echo "::error::the CRM from one message is not re-run: dispatch it again with the new spent_usd"; exit 1; }
+          fi
           echo "matrix=$(jq -c '{include: .}' <<<"$matrix")" >> "$GITHUB_OUTPUT"
           jq -r '.[] | "- \(.model) / \(.profile)"' <<<"$matrix" | { echo "### bench plan"; cat; } >> "$GITHUB_STEP_SUMMARY"
 
   bench:
     name: bench ${{ matrix.model }} ${{ matrix.profile }}
     needs: plan
+    if: inputs.slices != 'memory'
     runs-on: ubuntu-latest
     timeout-minutes: 300
     strategy:
@@ -141,6 +161,9 @@ jobs:
       TASK_SET: ${{ inputs.task_set || '0.1.0' }}
       K: ${{ inputs.k || '5' }}
       MAX_USD: ${{ inputs.max_usd_per_job || '2' }}
+      STOP_RUN_USD: ${{ inputs.stop_run_usd }}
+      RESERVE_USD: ${{ inputs.reserve_usd }}
+      SPENT_USD: ${{ inputs.spent_usd }}
       SCENARIOS_IN: ${{ inputs.scenarios }}
       GRID: ${{ inputs.grid }}
       SLICES: ${{ inputs.slices }}
@@ -205,7 +228,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/vam-assets
-          key: fc-assets-v2-standard-doc-${{ hashFiles('scripts/e2e/firecracker-assets.sh', 'scripts/assets.pins', 'scripts/build-rootfs.sh', 'scripts/release/build-guest.sh', 'scripts/base/**', 'scripts/images/**', 'Cargo.lock', 'crates/vam-runtime/**') }}
+          key: fc-assets-v2-standard-doc-${{ hashFiles('scripts/e2e/firecracker-assets.sh', 'scripts/assets.pins', 'scripts/build-rootfs.sh', 'scripts/release/build-guest.sh', 'scripts/base/**', 'scripts/images/**', 'Cargo.lock', 'crates/vam-app/**', 'crates/vam-ask/**', 'crates/vam-doc/**', 'crates/vam-page/**', 'crates/vam-runtime/**', 'crates/vam-security/**', 'crates/vam-spec/**', 'crates/vam-vsock/**', 'spec/jig/**', 'spec/page/**') }}
           restore-keys: fc-assets-v2-standard-doc-
       - name: Prepare assets
         env:
@@ -249,6 +272,9 @@ jobs:
           else
             VAM_E2E_BUILD_ONLY=1 scripts/e2e/run.sh --firecracker
             cargo build -q -p vam-cli
+            # The memory scenarios need the memory service, which a microVM build leaves out.
+            cargo build -q -p vam-memory
+            echo "VAM_E2E_MEMORY_BROKER=$PWD/target/debug/vam-memory-broker" >> "$GITHUB_ENV"
           fi
       - name: Check inputs
         run: |
@@ -281,6 +307,10 @@ jobs:
             # The switch grid (HH-R97): the control, then one variant per name; --max-usd covers all of it.
             GRID="$(tr -d ' ' <<<"$GRID")"
             [ -z "$GRID" ] || args+=(--grid "$GRID")
+            # The money guards of a paid run (full-apps FA-R430).
+            [ -z "$STOP_RUN_USD" ] || args+=(--stop-run-usd "$STOP_RUN_USD")
+            [ -z "$RESERVE_USD" ] || args+=(--reserve-usd "$RESERVE_USD")
+            [ -z "$SPENT_USD" ] || args+=(--spent-usd "$SPENT_USD")
           fi
           rc=0
           if [ "$IS_MOCK" = "true" ]; then
@@ -290,6 +320,13 @@ jobs:
             # However this step ends, search the output for this exact key (on stdin; as root, who owns the
             # files). Only a clean scan sets KEY_SCAN, and the Key grep step drops the output without it.
             trap 'printf "%s" "$VERCEL_AI_GATEWAY_KEY" | sudo scripts/ci/bench-key-scan.sh "$OUT" "$RUNNER_TEMP/vmlogs" || exit 1; echo "KEY_SCAN=clean" >> "$GITHUB_ENV"' EXIT
+            # The CRM from one message (full-apps FA-R430): the free run goes first, so that no money is
+            # spent on a broken setup. `sudo env` passes no key on to it.
+            if [[ "$BENCH_SCENARIOS" == *a-model-builds-a-crm-from-one-message* ]]; then
+              sudo env "PATH=$PATH" "${VENV[@]}" VAM_E2E_SKIP_BUILD=1 VAM_E2E_VAMD="$VAMD_BIN" VAM_E2E_TEST_BROKER="$(dirname "$VAMD_BIN")/hsp-echo-broker" VAM_E2E_CLI="$(dirname "$VAMD_BIN")/vam" \
+                scripts/e2e/run.sh --budget 30m --firecracker --bench --mock -k 1 --task-set-version "$TASK_SET" --scenarios "$BENCH_SCENARIOS" --out "$RUNNER_TEMP/bench-free" \
+                2>&1 | tee "$RUNNER_TEMP/vmlogs/bench-free.log" || { echo "::error::the free run failed: no paid run"; exit 1; }
+            fi
             # A throwaway vault: fresh master key for this job, masked, never written to a file.
             MASTER=$(openssl rand -hex 32)
             echo "::add-mask::$MASTER"
@@ -429,6 +466,10 @@ jobs:
             fi
             g="$RUNNER_TEMP/bench/bench-grid.md"
             if [ -f "$g" ]; then echo; cat "$g"; fi
+            # The CRM judge's nine points (full-apps FA-R429), after the key grep.
+            for j in "$RUNNER_TEMP"/bench/crm-judge/*/judge.md; do
+              if [ -f "$j" ]; then echo; cat "$j"; fi
+            done
           } | tee -a "$GITHUB_STEP_SUMMARY"
           # The rows in the job log as well (after the key grep), for readers who cannot fetch the artifact.
           if [ -f "$f" ]; then
@@ -470,7 +511,90 @@ jobs:
             ${{ runner.temp }}/bench/bench-cases.jsonl
             ${{ runner.temp }}/bench/summary.json
             ${{ runner.temp }}/bench/briefs/
+            ${{ runner.temp }}/bench/crm-judge/
             ${{ runner.temp }}/bench/vamd/vamd.log
             ${{ runner.temp }}/vmlogs/
+          if-no-files-found: warn
+          retention-days: 30
+
+  # ME7 (spec/features/memory/14-paid-test.md): the memory note with real models. No machine, no
+  # guest image. Uses `key`, `models` (answer models, `<model>=<samples>`), `max_usd_per_job`, `mock`.
+  memory:
+    name: memory
+    needs: plan
+    if: inputs.slices == 'memory'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash -eo pipefail {0}
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      BENCH_KEY: ${{ inputs.key || 'credits' }}
+      MODELS: ${{ inputs.models || 'anthropic/claude-haiku-5.5' }}
+      MAX_USD: ${{ inputs.max_usd_per_job || '2' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.ref }}
+      - name: Choose the key
+        id: key
+        if: ${{ !inputs.mock }}
+        run: |
+          name="$(scripts/ci/bench-key.sh "$BENCH_KEY")"
+          echo "secret=$name" >> "$GITHUB_OUTPUT"
+      - name: The chosen key exists
+        if: ${{ !inputs.mock }}
+        env:
+          SECRET_NAME: ${{ steps.key.outputs.secret }}
+          SECRET_SET: ${{ secrets[steps.key.outputs.secret] != '' }}
+        run: |
+          [ "$SECRET_SET" = true ] || { echo "::error::secret $SECRET_NAME (key=$BENCH_KEY) is not set on this repository (or run with mock: true)"; exit 1; }
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: bench-memory
+      - name: Build
+        run: cargo build -q -p vam-memory-bench
+      # Without a key: the unit tests and the planned calls.
+      - name: Dry run
+        if: ${{ inputs.mock }}
+        run: |
+          cargo test -q -p vam-memory-bench
+          target/debug/vam-memory-bench answers --max-usd "$MAX_USD"
+      - name: Answers
+        if: ${{ !inputs.mock }}
+        env:
+          VAM_BENCH_API_KEY: ${{ secrets[steps.key.outputs.secret] }}
+        run: |
+          set +x
+          OUT="$RUNNER_TEMP/memory"
+          mkdir -p "$OUT"
+          args=(--base-url https://ai-gateway.vercel.sh/v1 --max-usd "$MAX_USD" --out "$OUT/me7-answers.json" --yes)
+          # The input's own default means the test's models: Haiku with 3 samples and Opus with 1.
+          if [ "$MODELS" != anthropic/claude-haiku-5.5 ]; then
+            IFS=, read -ra list <<<"$MODELS"
+            for m in "${list[@]}"; do
+              m="$(tr -d '[:space:]' <<<"$m")"
+              [ -z "$m" ] || args+=(--answer-model "$m")
+            done
+          fi
+          rc=0
+          # Cut off inside the job's 60 minutes, so that the lines said so far are still scanned and shown.
+          timeout -k 30 50m target/debug/vam-memory-bench answers "${args[@]}" > "$OUT/answers.log" 2>&1 || rc=$?
+          # Nothing is shown or kept before the exact-key scan and the key-pattern scan passed.
+          if ! printf '%s' "$VAM_BENCH_API_KEY" | scripts/ci/bench-key-scan.sh "$OUT"; then rm -rf "$OUT"; exit 1; fi
+          krc=0; grep -rlEI -f scripts/ci/key-pattern.txt "$OUT" || krc=$?
+          if [ "$krc" != 1 ]; then echo "::error::the key pattern scan did not pass"; rm -rf "$OUT"; exit 1; fi
+          echo "SCANNED=true" >> "$GITHUB_ENV"
+          cat "$OUT/answers.log"
+          exit "$rc"
+      - name: Upload results
+        if: ${{ !cancelled() && !inputs.mock && env.SCANNED == 'true' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: memory-answers-${{ github.run_id }}
+          path: ${{ runner.temp }}/memory/
           if-no-files-found: warn
           retention-days: 30

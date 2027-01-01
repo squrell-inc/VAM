@@ -18,6 +18,7 @@ use crate::data_sets::State;
 use crate::page_calls::Reply;
 use crate::page_data::turn::{finish_where_free, Changes, EndAppSession};
 use crate::page_data::{Changer, Refusal};
+use crate::pages::NewVersion;
 use crate::users::UserRole;
 
 #[test]
@@ -79,6 +80,8 @@ fn vam_orchestrator_space_erase_removes_audience_and_reads() {
                 bytes_total: 1,
                 asset_count: 0,
                 clean_report: "[]",
+                published_by: None,
+                made_from: None,
             })
             .unwrap();
         ids.push(page.page_id);
@@ -351,6 +354,19 @@ impl World {
         }
     }
 
+    /// Shares the app with the organisation, which moves it into its own place.
+    async fn share(&self, page: &str) {
+        let page = self.store.get_page_any_owner(page).unwrap().unwrap();
+        let changes = self.changes();
+        changes
+            .share(
+                page,
+                crate::page_share::Audience::without_levels("org", &[]),
+            )
+            .await
+            .unwrap();
+    }
+
     /// `DELETE /v1/apps/{id}/spaces/{space}`.
     async fn ask(&self, app_data: Option<&str>) -> Result<Removed, Reply> {
         let ask = Request {
@@ -559,6 +575,56 @@ fn an_emptied_workspace_has_the_apps_with_data_and_nothing_else() {
     let read = world.read(S, "apps/bills/data/a");
     assert_eq!(read.as_deref(), Some(&b"newer data"[..]));
     assert_eq!(world.read(S, "notes.md"), None);
+}
+
+/// The `page.json` that VAM made for an app made of files is not written back (FA-R39).
+#[test]
+fn an_emptied_workspace_gets_no_page_json_of_an_app_made_of_files() {
+    let world = World::new();
+    let made = [
+        (
+            "app.blocks".to_string(),
+            b"root = Page(\"Todo\", [])".to_vec(),
+        ),
+        (
+            "page.json".to_string(),
+            br#"{"dataFolder":"data"}"#.to_vec(),
+        ),
+    ];
+    let stored = crate::page_publish::store_files(&world.layout, SPACE, &made, 2).unwrap();
+    let todo = world
+        .store
+        .publish_page_version(&NewVersion {
+            owner_user_id: "alice",
+            space_id: SPACE,
+            path: "apps/todo/app.blocks",
+            kind: "app",
+            title: "todo",
+            size: None,
+            refresh_note: None,
+            agent_urn: "urn:vam:agent:test",
+            agent_version: "1.0.0",
+            thread_id: "",
+            manifest_hash: &stored.manifest_hash,
+            source_manifest: None,
+            run_id: "run-1",
+            call_id: "",
+            bytes_total: stored.bytes_total,
+            asset_count: stored.asset_count,
+            clean_report: "[]",
+            published_by: None,
+            made_from: None,
+        })
+        .unwrap()
+        .page_id;
+    world.move_all();
+    world.add_version(&todo, &files(&[("app.db", b"rows")]));
+    let removed = world.remove(SpaceRemovalKind::Emptied).unwrap();
+    assert_eq!(removed, Removed::Emptied { apps_kept: 2 });
+    assert_eq!(
+        world.head(),
+        ["apps/bills/page.json", "apps/todo/app.blocks"]
+    );
 }
 
 /// A failure before the first row, file or HEAD goes takes the mark back, and no later round does
@@ -838,6 +904,48 @@ fn an_emptied_workspace_is_not_emptied_every_minute() {
         .unwrap();
     assert_eq!(world.reap(now + 1200).deleted, [SPACE]);
     assert!(!world.has_space());
+}
+
+#[tokio::test]
+async fn an_idle_workspace_stays_while_a_moved_apps_history_is_unsound() {
+    // Without another app with data it would be deleted, with one it would be emptied.
+    for another in [false, true] {
+        let world = World::new();
+        if another {
+            world.add_version(&world.empty, &files(&[("a", b"of empty")]));
+        }
+        world.share(&world.bills).await;
+        let history = world.history_path(&world.bills);
+        let good = std::fs::read(&history).unwrap();
+        world.damage(&world.bills);
+        world.sql(
+            "UPDATE apps SET retention_json = '{\"mode\":\"idle_ttl\",\"idleTtlSeconds\":60}'",
+        );
+        let now = crate::spaces::now() + 100;
+        assert_eq!(world.reap(now), Reaped::default(), "{another}");
+        assert!(world.has_space() && !world.started(), "{another}");
+        assert!(world.store.is_left_alone(SPACE, now + 24 * 3600 - 1));
+        // Readable again, it goes like any idle one.
+        std::fs::write(&history, good).unwrap();
+        let reaped = world.reap(now + 24 * 3600);
+        let gone = if another {
+            reaped.emptied
+        } else {
+            reaped.deleted
+        };
+        assert_eq!(gone, [SPACE], "{another}");
+    }
+}
+
+#[tokio::test]
+async fn a_damaged_moved_app_stops_no_delete_by_a_person() {
+    let world = World::new();
+    world.share(&world.bills).await;
+    world.damage(&world.bills);
+    assert_eq!(
+        world.remove(SpaceRemovalKind::Workspace),
+        Ok(Removed::Deleted)
+    );
 }
 
 #[tokio::test]
@@ -1142,20 +1250,20 @@ const FATES: [(Fate, &str); 3] = [
     (Fate::Space, "snapshots space_create_keys spaces"),
     (
         Fate::App,
-        "data_copies data_sets page_app_calls page_audience_users page_reads page_versions pages \
-         pin_stored_calls pins restored_agents",
+        "app_events app_told app_values data_copies data_sets page_app_calls page_audience_users page_reads \
+         page_versions pages pin_stored_calls pins restored_agents",
     ),
     (Fate::Same, SAME),
 ];
 const SAME: &str = "\
-    agent_access agent_access_policy agent_access_replays agent_admins agents api_keys \
+    agent_access agent_access_policy agent_access_replays agent_admins agents api_keys app_copies \
     app_create_keys app_limits app_space_creates app_surfaces approvals apps attempts \
     background_jobs catalog_origins change_proposals connector_code_exchanges \
     connector_connections connector_releases contact_link_failures contacts dashboards data_copy_sets data_set_daily_job \
     delegations denials effect_journal gap_notes hitl_grants hitl_pending host_secrets \
     hsp_broker_approvals hsp_broker_tools image_releases mcp_connections mcp_session_fence_keys \
-     memory_erasures models node_connector_client_revisions node_connector_clients node_copies_settings node_enabled_connectors \
-     node_marketplace_installs node_marketplace_keys node_marketplace_tags node_marketplaces node_notify_settings \
+    memory_erasures memory_note_removals models node_connector_client_revisions node_connector_clients node_copies_settings node_enabled_connectors \
+    node_marketplace_installs node_marketplace_keys node_marketplace_tags node_marketplaces node_notify_settings \
     node_operator_settings node_restores node_sharing_settings node_theme node_theme_fonts node_voice \
     notification_deliveries notification_migrations notification_prefs notifications paused_marks \
     playbooks policies prepared_threads receipt_effects_marker requests run_checkpoint_grants run_checkpoints \

@@ -286,6 +286,7 @@ Must stay green: S7 to S9 of M4, `a-cleared-tool-result-is-opened-with-memory`,
 | 2026-12-27 | MS-R8, MS-R19 | B | Roshan (ME3 spec) | ME3 | A share to About you shows one card, the share card, for every reason to ask; an allowed share covers one retry after `memory_similar:` (ME-R308). |
 | 2026-12-27 | MS-R9, MS-R10 | B | Roshan (ME3 spec) | ME3 | The `personal` texts name shared facts, and a line names the scope `about_you` while `remember` lists it (ME-R311). |
 | 2026-12-27 | MS-R11, MS-R13 | B | Roshan (ME3 spec) | ME3 | The receipt's `writes` take the scope `about_you`; a share lists both scopes (ME-R314). |
+| 2026-12-29 | MS-R21 | B | Roshan 2026-12-28 (ME4 spec) | ME4 | The receipt's `memory` block lists `suggested` ids; such ids alone make the block present and count in no `reads` (ME-R415). |
 
 ## Open questions (each with a recommended answer)
 

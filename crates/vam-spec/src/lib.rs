@@ -2,14 +2,17 @@ pub mod v1 {
     include!(concat!(env!("OUT_DIR"), "/vam.v1.rs"));
 }
 
+pub mod accents;
 pub mod app_ask;
+pub mod app_core;
+pub mod app_files;
 pub mod app_input;
 pub mod app_manifest;
 pub mod app_output;
+pub mod app_place;
 pub mod app_press;
 pub mod apt_index;
 pub mod args_digest;
-#[cfg(feature = "blocks")]
 pub mod blocks;
 pub mod build_info;
 pub mod call_check;
@@ -28,6 +31,7 @@ pub mod image_ref;
 pub mod jig;
 pub mod judge_advisor;
 pub mod marketplace;
+pub mod near;
 pub mod origin;
 pub mod outbox;
 pub mod package;
@@ -42,6 +46,7 @@ pub mod skill_cards;
 pub mod skill_egress;
 pub mod skill_entrypoint;
 pub mod skill_frontmatter;
+pub mod small_app;
 pub mod spend_limit;
 pub mod text_tool_calls;
 pub mod thread_context;
@@ -51,6 +56,7 @@ pub mod validation;
 pub mod vamfile_lite;
 pub mod whole_numbers;
 pub mod widget_size;
+pub mod workspace_path;
 
 pub use extends::{merge_agent_chain, AgentMergeError, MergedAgent, MAX_EXTENDS_DEPTH};
 pub use playbook::required_skill_refs;

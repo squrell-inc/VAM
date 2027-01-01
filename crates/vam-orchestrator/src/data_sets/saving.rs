@@ -188,6 +188,8 @@ impl DataSession<'_> {
         };
         let folder = saved_folder(&held.get(id).ok_or(Reason::StorageFailed)?.folder);
         let mut write_failed = None;
+        // The number of the version the history was about to add.
+        let mut adding = None;
         let mut last_question = |number: u64| {
             if !(save.may_finish)() {
                 return false;
@@ -202,6 +204,7 @@ impl DataSession<'_> {
                 });
             }
             write_failed = self.write(held).err();
+            adding = write_failed.is_none().then_some(number);
             write_failed.is_none()
         };
         let rules = SaveRules {
@@ -213,6 +216,16 @@ impl DataSession<'_> {
             .with_data_input(self.session_id, save.from, &folder, |input| {
                 history.save_with(rules, input, &save.limits, &facts)
             });
+        // Before anything below can fail: the history may have the version all the same.
+        if let Some(number) = adding {
+            let added = done.is_ok()
+                || history
+                    .newest()
+                    .map_or(true, |newest| newest.number == number);
+            if added {
+                self.store.raise_change_no(id);
+            }
+        }
         if let Some(reason) = write_failed {
             return Err(reason);
         }

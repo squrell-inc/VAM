@@ -184,9 +184,15 @@ pub struct Embedded {
 }
 
 /// Embeds texts (blocking: called on the call's blocking thread under the broker's one-call
-/// mutex). An implementation allows itself at most [`TIMEOUT`] and never keeps the key.
+/// mutex, but `suggest` lets go of it first). An implementation takes at most `limit`, and never
+/// more than [`TIMEOUT`], and never keeps the key.
 pub trait Embedder: Send + Sync {
-    fn embed(&self, key: Option<&str>, texts: &[String]) -> Result<Embedded, EmbedFail>;
+    fn embed(
+        &self,
+        key: Option<&str>,
+        texts: &[String],
+        limit: Duration,
+    ) -> Result<Embedded, EmbedFail>;
 }
 
 /// One call's use of the embedder: the configured model, the call's key and the requests it
@@ -238,13 +244,18 @@ impl<'a> Embedding<'a> {
     /// dimensions per input, L2-normalised (MEB-R7). A request that was sent but failed counts
     /// as a request with 0 tokens. The failure is logged as a reason word only.
     pub fn embed(&self, texts: &[String]) -> Result<Vec<Vec<f32>>, Reason> {
+        self.embed_within(texts, TIMEOUT)
+    }
+
+    /// [`Embedding::embed`] with a shorter time limit for this request.
+    pub fn embed_within(&self, texts: &[String], limit: Duration) -> Result<Vec<Vec<f32>>, Reason> {
         if texts.is_empty() {
             return Ok(Vec::new());
         }
         let Some(_) = self.key else {
             return Err(Reason::NoKey);
         };
-        match self.embedder.embed(self.key, texts) {
+        match self.embedder.embed(self.key, texts, limit) {
             Ok(done) => match finish(done.vectors, texts.len(), self.config.dims) {
                 Some(vectors) => {
                     self.usage.borrow_mut().push(done.tokens);
@@ -417,15 +428,21 @@ impl Drop for OpenAiEmbedder {
 }
 
 impl Embedder for OpenAiEmbedder {
-    fn embed(&self, key: Option<&str>, texts: &[String]) -> Result<Embedded, EmbedFail> {
+    fn embed(
+        &self,
+        key: Option<&str>,
+        texts: &[String],
+        limit: Duration,
+    ) -> Result<Embedded, EmbedFail> {
         let Some(key) = key.filter(|k| !k.is_empty()) else {
             return Err(EmbedFail::new(Reason::NoKey, false, None, "no key"));
         };
         let Some(runtime) = &self.runtime else {
             return Err(EmbedFail::new(Reason::Failed, false, Some(key), "stopped"));
         };
-        let done = runtime
-            .block_on(async { tokio::time::timeout(self.timeout, self.request(key, texts)).await });
+        let limit = self.timeout.min(limit);
+        let done =
+            runtime.block_on(async { tokio::time::timeout(limit, self.request(key, texts)).await });
         match done {
             Ok(result) => result,
             Err(_) => Err(EmbedFail::new(
@@ -481,7 +498,12 @@ impl MockEmbedder {
 }
 
 impl Embedder for MockEmbedder {
-    fn embed(&self, key: Option<&str>, texts: &[String]) -> Result<Embedded, EmbedFail> {
+    fn embed(
+        &self,
+        key: Option<&str>,
+        texts: &[String],
+        _limit: Duration,
+    ) -> Result<Embedded, EmbedFail> {
         if key.is_none_or(str::is_empty) {
             return Err(EmbedFail::new(Reason::NoKey, false, None, "no key"));
         }

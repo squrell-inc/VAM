@@ -136,6 +136,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "allocator-api2"
+version = "0.2.22"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "57b212daf2e827b1ccdd778b7eb48ba433e58cb0e4f27b43cd6b7a608425a014"
+
+[[package]]
 name = "android_system_properties"
 version = "0.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1803,6 +1809,8 @@ version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
 dependencies = [
+ "allocator-api2",
+ "equivalent",
  "foldhash 0.2.0",
 ]
 
@@ -2778,6 +2786,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
+name = "memo-map"
+version = "0.3.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5449c8c750f1a07ea702bbd212bd999fceece9b3d1508b17023b3e174583124b"
+
+[[package]]
 name = "memoffset"
 version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2823,6 +2837,16 @@ checksum = "f7c44f8e672c00fe5308fa235f821cb4198414e1c77935c1ab6948d3fd78550e"
 dependencies = [
  "mime",
  "unicase",
+]
+
+[[package]]
+name = "minijinja"
+version = "2.24.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "86886cf6dbf4e614b19c9a1eec9775f021869d7eadde0fc73921a81b90c9b4c9"
+dependencies = [
+ "memo-map",
+ "serde",
 ]
 
 [[package]]
@@ -3917,6 +3941,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
 
 [[package]]
+name = "relative-path"
+version = "2.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "efd67dfe9799ae99114bb9b722150079d2b907a178d66492f4402df6b84f4d68"
+dependencies = [
+ "serde_core",
+]
+
+[[package]]
 name = "reqwest"
 version = "0.13.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3985,6 +4018,35 @@ dependencies = [
  "libc",
  "rtoolbox",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "rquickjs"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7a4dcc7db1e888829a16605ecec1c3a9a77aced8f768f2edd8206aabfeeef5eb"
+dependencies = [
+ "rquickjs-core",
+]
+
+[[package]]
+name = "rquickjs-core"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4e1d41096cc0f517c0549e590c4aeca7ddde905b5e8db4a30b184210378f5bc5"
+dependencies = [
+ "hashbrown 0.17.1",
+ "relative-path",
+ "rquickjs-sys",
+]
+
+[[package]]
+name = "rquickjs-sys"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a0204d8d85764c3e52c58764a91cfcd962d4f3eeb7cba6f37f570e86d4c3a940"
+dependencies = [
+ "cc",
 ]
 
 [[package]]
@@ -5507,8 +5569,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
 
 [[package]]
+name = "vam-app"
+version = "0.1.0-rc.12"
+dependencies = [
+ "libc",
+ "rquickjs",
+ "rusqlite",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "vam-ask",
+ "vam-spec",
+]
+
+[[package]]
 name = "vam-ask"
-version = "0.1.0-rc.11"
+version = "0.1.0-rc.12"
 dependencies = [
  "libc",
  "rusqlite",
@@ -5521,7 +5599,7 @@ dependencies = [
 
 [[package]]
 name = "vam-cli"
-version = "0.1.0-rc.11"
+version = "0.1.0-rc.12"
 dependencies = [
  "age",
  "anyhow",
@@ -5550,7 +5628,7 @@ dependencies = [
 
 [[package]]
 name = "vam-core"
-version = "0.1.0-rc.11"
+version = "0.1.0-rc.12"
 dependencies = [
  "bytes",
  "prost",
@@ -5565,7 +5643,7 @@ dependencies = [
 
 [[package]]
 name = "vam-doc"
-version = "0.1.0-rc.11"
+version = "0.1.0-rc.12"
 dependencies = [
  "base64 0.22.1",
  "calamine",
@@ -5584,7 +5662,7 @@ dependencies = [
 
 [[package]]
 name = "vam-e2e"
-version = "0.1.0-rc.11"
+version = "0.1.0-rc.12"
 dependencies = [
  "age",
  "anyhow",
@@ -5615,7 +5693,7 @@ dependencies = [
 
 [[package]]
 name = "vam-firecracker"
-version = "0.1.0-rc.11"
+version = "0.1.0-rc.12"
 dependencies = [
  "bytes",
  "httparse",
@@ -5629,7 +5707,7 @@ dependencies = [
 
 [[package]]
 name = "vam-inference"
-version = "0.1.0-rc.11"
+version = "0.1.0-rc.12"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -5654,7 +5732,7 @@ dependencies = [
 
 [[package]]
 name = "vam-memory"
-version = "0.1.0-rc.11"
+version = "0.1.0-rc.12"
 dependencies = [
  "async-trait",
  "chrono",
@@ -5685,7 +5763,7 @@ dependencies = [
 
 [[package]]
 name = "vam-memory-bench"
-version = "0.1.0-rc.11"
+version = "0.1.0-rc.12"
 dependencies = [
  "chrono",
  "clap",
@@ -5701,7 +5779,7 @@ dependencies = [
 
 [[package]]
 name = "vam-network"
-version = "0.1.0-rc.11"
+version = "0.1.0-rc.12"
 dependencies = [
  "arc-swap",
  "async-trait",
@@ -5739,7 +5817,7 @@ dependencies = [
 
 [[package]]
 name = "vam-notify"
-version = "0.1.0-rc.11"
+version = "0.1.0-rc.12"
 dependencies = [
  "async-trait",
  "clap",
@@ -5770,7 +5848,7 @@ dependencies = [
 
 [[package]]
 name = "vam-orchestrator"
-version = "0.1.0-rc.11"
+version = "0.1.0-rc.12"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -5842,7 +5920,7 @@ dependencies = [
 
 [[package]]
 name = "vam-page"
-version = "0.1.0-rc.11"
+version = "0.1.0-rc.12"
 dependencies = [
  "base64 0.22.1",
  "cssparser",
@@ -5857,7 +5935,7 @@ dependencies = [
 
 [[package]]
 name = "vam-runtime"
-version = "0.1.0-rc.11"
+version = "0.1.0-rc.12"
 dependencies = [
  "base64 0.22.1",
  "bytes",
@@ -5885,7 +5963,7 @@ dependencies = [
 
 [[package]]
 name = "vam-schedule"
-version = "0.1.0-rc.11"
+version = "0.1.0-rc.12"
 dependencies = [
  "async-trait",
  "chrono",
@@ -5915,7 +5993,7 @@ dependencies = [
 
 [[package]]
 name = "vam-security"
-version = "0.1.0-rc.11"
+version = "0.1.0-rc.12"
 dependencies = [
  "aho-corasick",
  "arc-swap",
@@ -5935,8 +6013,9 @@ dependencies = [
 
 [[package]]
 name = "vam-spec"
-version = "0.1.0-rc.11"
+version = "0.1.0-rc.12"
 dependencies = [
+ "minijinja",
  "once_cell",
  "prost",
  "prost-reflect",
@@ -5958,7 +6037,7 @@ dependencies = [
 
 [[package]]
 name = "vam-storage"
-version = "0.1.0-rc.11"
+version = "0.1.0-rc.12"
 dependencies = [
  "age",
  "async-trait",
@@ -5983,7 +6062,7 @@ dependencies = [
 
 [[package]]
 name = "vam-telemetry"
-version = "0.1.0-rc.11"
+version = "0.1.0-rc.12"
 dependencies = [
  "ed25519-dalek",
  "opentelemetry",
@@ -6009,7 +6088,7 @@ dependencies = [
 
 [[package]]
 name = "vam-vsock"
-version = "0.1.0-rc.11"
+version = "0.1.0-rc.12"
 dependencies = [
  "bytes",
  "ed25519-dalek",
@@ -6028,7 +6107,7 @@ dependencies = [
 
 [[package]]
 name = "vam-web"
-version = "0.1.0-rc.11"
+version = "0.1.0-rc.12"
 dependencies = [
  "async-trait",
  "clap",

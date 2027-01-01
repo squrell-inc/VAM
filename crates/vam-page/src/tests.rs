@@ -1478,6 +1478,22 @@ mod reserved {
         }
     }
 
+    /// TA-R175: no source writes the mark of an approvers-only button.
+    #[test]
+    fn only_vam_marks_an_approvers_only_button() {
+        let html = doc("<form data-vam-action=\"a\" data-vam-approvers=\"true\">x</form>");
+        let files = page(&html);
+        let issues = errors(&files);
+        assert_eq!(issues[0].kind, IssueKind::ReservedAttribute);
+        assert!(issues[0].fix.contains("page.json"), "{}", issues[0].fix);
+        let drawn = CleanOptions {
+            drawn: true,
+            ..CleanOptions::default()
+        };
+        let page = clean("index.html", &files, &drawn).unwrap();
+        assert!(page.body.contains("data-vam-approvers"), "{}", page.body);
+    }
+
     /// AL-R301: the marks of pop-ups and filters.
     #[test]
     fn only_a_drawn_page_may_open_boxes() {
@@ -1501,6 +1517,34 @@ mod reserved {
             let page = clean("index.html", &files, &drawn).unwrap();
             let kept = attr.to_lowercase();
             assert!(page.body.contains(&kept), "{}", page.body);
+        }
+    }
+
+    /// FA-R320: the mark of a form that asks first is VAM's, and its action is listed as any other.
+    #[test]
+    fn only_a_drawn_page_has_a_form_that_asks() {
+        let html = doc("<form data-vam-asks=\"remove\"><button>x</button></form>");
+        let files = page(&html);
+        assert_eq!(errors(&files)[0].kind, IssueKind::ReservedAttribute);
+        let drawn = CleanOptions {
+            drawn: true,
+            ..CleanOptions::default()
+        };
+        let cleaned = clean("index.html", &files, &drawn).unwrap();
+        assert!(cleaned.body.contains("data-vam-asks=\"remove\""));
+        assert_eq!(cleaned.actions, vec!["remove"]);
+        let bad = page(&doc("<form data-vam-asks=\"a b\"></form>"));
+        assert!(clean("index.html", &bad, &drawn).is_err());
+    }
+
+    /// FA-R388: the page script marks a new screen with it, so an agent's own HTML can't.
+    #[test]
+    fn the_opening_mark_is_not_for_agents() {
+        for attr in ["data-vam-opening", "DATA-VAM-OPENING=\"x\""] {
+            refused(&format!("<p {attr}>x</p>"), IssueKind::ReservedAttribute);
+            let html = doc("<p>x</p>").replacen("<html", &format!("<html {attr}"), 1);
+            // On the root no attribute of this kind is taken at all.
+            assert!(!errors(&page(&html)).is_empty(), "{attr}");
         }
     }
 

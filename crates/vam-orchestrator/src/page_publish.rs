@@ -12,7 +12,11 @@
 //! publish (refusal: `page_refused: <issues>`); the version stores those sources and assets as
 //! chunks and no HTML (PG-R45); the page GET renders `html` and `clean` from the stored snapshot
 //! (PG-R46). An app (kind `app`) is published from its `page.json` with its Blocks page, handler
-//! and files (lane 4).
+//! and files (lane 4). An app made of files is published from its `app.blocks`: the files are
+//! read, the run's machine checks the SQL, and VAM makes the `page.json` (full-apps FA-R30 to
+//! FA-R34). Then, in its place in the Space's line, the app's data is looked at with the new files
+//! before the version is stored, and prepared after (`in_the_line`, FA-R35, FA-R38, FA-R73,
+//! FA-R74).
 //!
 //! On the process backend the commit is a manifest of chunks; on a microVM it is a private copy
 //! of the guest's image, read through `walk_ext4_image` with an only-list (entry first, then
@@ -20,13 +24,18 @@
 //! version, 200 pages a Space, 20 versions a page.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use vam_spec::workspace_path::{place, Place, SKILLS_MOUNT};
 
 use serde_json::{json, Value};
 use vam_page::{CleanOptions, CleanPage, FileSource, IssueKind, PageIssue, ReadError};
+use vam_spec::app_ask::Column;
+use vam_spec::app_core::{CoreAsk, OldTables, MAX_FAULTS};
+use vam_spec::app_files::{self, App, Files};
+use vam_spec::app_place::At;
 use vam_spec::blocks::fit::{self, Contents};
 use vam_spec::blocks::layout;
 use vam_spec::widget_size::WidgetSize;
@@ -40,14 +49,32 @@ use crate::data_sets::moving::{Mover, TurnFiles};
 use crate::data_sets::publishing::TurnData;
 use crate::data_sets::reading;
 use crate::data_sets::starting::report_moves;
+use crate::manager::SessionManager;
 use crate::page_clean::{guarded, CHECK_BUDGET, CHECK_FAILED};
-use crate::pages::{NewVersion, Published, MAX_PAGES_PER_SPACE};
+use crate::pages::{NewVersion, PageRow, Published, Shown, VersionRow, MAX_PAGES_PER_SPACE};
 use crate::session::ToolCatalogEntry;
+use crate::small_app::{self, CheckFound, NoAnswer, CANT_RUN};
+use crate::turn_commit::TurnCommitRow;
 use crate::workflow::SqliteWorkflowStore;
+use vam_spec::small_app::{self as small_app_rules, NotMade, ReadApp, NOT_CHECKED, TOO_BIG};
+
+pub(crate) mod card;
+mod in_the_line;
+pub(crate) mod restore;
+mod shared;
 
 pub const TOOL: &str = "page_publish";
 pub const MAX_TITLE_CHARS: usize = 120;
 pub const MAX_REFRESH_CHARS: usize = 1000;
+/// The folder of a copy that may or may not have arrived (team-apps TA-R132).
+const BEING_MADE: &str = "page_refused: the folder may be there; take a new copy";
+/// A publish from a linked folder for which there is no card with a yes (team-apps TA-R137).
+const NOT_APPROVED: &str =
+    "page_refused: this publish of a shared app was not approved, publish again";
+/// What the answer says when a publish to a shared app asked for a refresh (team-apps TA-R140).
+const NO_REFRESH: &str = "`refresh` was left out: a shared app is not refreshed by an agent";
+/// The warning of a failed prepare when the chat could not be marked for its words.
+const NOT_PREPARED: &str = "The app is published, but VAM could not make its tables and screen";
 /// Prefix of a page manifest's file name in the Space's manifest folder.
 pub const MANIFEST_PREFIX: &str = "page-";
 const INDEX_FILE: &str = "index.html";
@@ -118,6 +145,14 @@ fn publish_rate() -> &'static PublishRate {
 
 /// Most warnings the answer for an app carries (UA-R5). The stored report keeps all of them.
 const MAX_ANSWER_WARNINGS: usize = 10;
+
+/// What a publish of an app with a `page.json` hears (full-apps FA-R404). It asks for nothing: such
+/// an app, the Today app among them, is published as before.
+const OLD_FORMAT_WARNING: &str =
+    "This app is of the older kind, with a page.json. It is published \
+    and keeps working. This format goes away in a later version of VAM.";
+/// Where that warning stands in the stored report.
+const OLD_FORMAT_PATH: &str = "/format";
 
 /// The content types the asset route serves (lane 1's allow-list).
 pub const ASSET_TYPES: &[&str] = &[
@@ -246,12 +281,12 @@ pub fn parse_args(args: &prost_types::Struct) -> Result<Args, PublishError> {
     }
     let raw = string_arg(args, "path")?.ok_or_else(|| field("page_publish: path is required"))?;
     let path = normalize_entry_path(&raw)?;
-    if kind == "app" {
-        // For kind app the path names the app folder's `page.json` (AP-R1), in a folder of its own.
+    if kind == "app" && !vam_spec::small_app::is_small_app(&path) {
+        // Else the path names the app folder's `page.json` (AP-R1), in a folder of its own.
         let (dir, name) = path.rsplit_once('/').unwrap_or(("", path.as_str()));
         if name != crate::app_manifest::MANIFEST_FILE || dir.is_empty() {
             return Err(field(
-                "page_publish: for kind app, path must name page.json inside the app folder, such as apps/counter/page.json",
+                "page_publish: for kind app, path must be apps/<name>/app.blocks (the name is 1 to 64 of a-z, 0-9, - and _) or name page.json inside the app folder, such as apps/counter/page.json",
             ));
         }
     }
@@ -267,14 +302,21 @@ pub fn parse_args(args: &prost_types::Struct) -> Result<Args, PublishError> {
 
 /// The workspace-relative entry path, or `page_not_found_in_workspace` when it leaves the
 /// workspace.
-fn normalize_entry_path(raw: &str) -> Result<String, PublishError> {
+pub(crate) fn normalize_entry_path(raw: &str) -> Result<String, PublishError> {
     let not_found = || {
         typed(format!(
             "page_not_found_in_workspace: `{raw}` is not a file in the workspace"
         ))
     };
-    let rel = vam_spec::validation::entry_path(raw);
-    if rel.is_empty() || rel.starts_with('/') {
+    let mut rel = vam_spec::validation::entry_path(raw).to_string();
+    // The long address of a workspace file names that file (BA-R106).
+    if rel.starts_with('/') {
+        match place(&rel, SKILLS_MOUNT) {
+            Ok(Place::Workspace(below)) => rel = below,
+            _ => return Err(not_found()),
+        }
+    }
+    if rel.is_empty() {
         return Err(not_found());
     }
     let normalized =
@@ -583,6 +625,7 @@ fn check_app(entry: &str, files: &dyn PageFiles) -> Result<AppOut, PublishError>
         .map_err(|e| invalid_at("", format!("page.json is not valid JSON ({e})")))?;
     let manifest = am::validate(&value).map_err(manifest_error)?;
     let print_file = manifest.print_css.clone().map_err(manifest_error)?;
+    manifest.accent.clone().map_err(manifest_error)?;
 
     // The files to pin (AP-R6); every one counts against the version caps.
     let skip_dir = manifest.data_folder.as_ref().map(|d| format!("{d}/"));
@@ -661,6 +704,8 @@ fn check_app(entry: &str, files: &dyn PageFiles) -> Result<AppOut, PublishError>
     let opts = vam_spec::blocks::CheckOptions {
         kind: vam_spec::blocks::Kind::App,
         files: Some(&folder),
+        app: None,
+        stored: false,
     };
     let checked =
         vam_spec::blocks::check(&program, Some(&manifest.value), snapshot.as_ref(), &opts)
@@ -712,7 +757,7 @@ fn check_app(entry: &str, files: &dyn PageFiles) -> Result<AppOut, PublishError>
         settings_warnings: am::risky_name_warnings(&manifest),
         blocks_warnings,
         layout_warnings: layout::warnings(&checked.program),
-        contents: fit::contents(&checked.program),
+        contents: fit::contents_of(&checked),
         data,
         // With no data there are no rows to be too many.
         trial: snapshot.map(|data| Trial {
@@ -728,6 +773,8 @@ fn check_app(entry: &str, files: &dyn PageFiles) -> Result<AppOut, PublishError>
 const ROWS_PATH: &str = "/rows";
 /// Where the warning about a `Filter` stands there (AL-R330).
 const FILTER_PATH: &str = "/filter";
+/// Where the warnings about the data of an app made of files stand there (FA-R35, FA-R38).
+const DATA_PATH: &str = "/data";
 
 /// A page to draw once more before it is published, to see whether today's data fits.
 struct Trial {
@@ -835,22 +882,358 @@ fn prepare_app(
     warnings.extend(fit.map(|text| (FIT_PATH.to_string(), text)));
     warnings.extend(from_data);
     warnings.extend(blocks_warnings);
-    let report: Vec<Value> = warnings
-        .iter()
-        .map(|(path, message)| json!({ "path": path, "message": message }))
-        .collect();
-    Prepared {
+    // Last in the list; the answer keeps it also when there are more than it carries.
+    warnings.push((OLD_FORMAT_PATH.to_string(), OLD_FORMAT_WARNING.to_string()));
+    let cut = warnings.len() > MAX_ANSWER_WARNINGS;
+    let mut version = app_version(pinned, warnings, data);
+    if let Some(last) = version.answer_warnings.last_mut().filter(|_| cut) {
+        *last = OLD_FORMAT_WARNING.to_string();
+    }
+    version
+}
+
+/// An app version of `pinned` files, with the warnings as `(path, message)`.
+fn app_version(
+    pinned: Vec<(String, Vec<u8>)>,
+    warnings: Vec<(String, String)>,
+    data: Option<DataFolder>,
+) -> Prepared {
+    let mut version = Prepared {
         data,
+        small: None,
         asset_count: pinned.len(),
         asset_bytes: pinned.iter().map(|(_, b)| b.len()).sum(),
-        clean_report: serde_json::to_string(&report).unwrap_or_else(|_| "[]".into()),
+        clean_report: String::new(),
         files: pinned,
-        answer_warnings: warnings
-            .into_iter()
-            .map(|(_, message)| message)
-            .take(MAX_ANSWER_WARNINGS)
-            .collect(),
+        answer_warnings: Vec::new(),
+    };
+    version.warn(warnings);
+    version
+}
+
+// ---- an app made of files (full-apps FA-R30 to FA-R34) --------------------------------------
+
+/// The publish of an app that another publish changed since it was checked (FA-R63).
+const PUBLISHED_MEANWHILE: &str = "page_not_saved: the app was published meanwhile; publish again";
+/// The most characters of a published change file that a refusal shows (FA-R62).
+const MAX_PUBLISHED_SHOWN: usize = 4000;
+/// The app's data folder, in the app folder.
+const SMALL_DATA: &str = "data";
+
+/// The files of an app made of files, and what they say.
+struct SmallApp {
+    files: Files,
+    /// Or the reader's faults, told after those of the published change files.
+    app: Result<App, PublishError>,
+    /// Relative to the workspace.
+    data: DataFolder,
+}
+
+/// An app made of files that was checked, with what its publish still needs in the line.
+struct Small {
+    /// The files as they are published.
+    files: Files,
+    checked: vam_spec::blocks::Checked,
+    /// Whether the publish says how the app fits (AH-R308).
+    judged: bool,
+    warnings: Vec<(String, String)>,
+    /// Where the warnings from the app's data belong in `warnings`.
+    rows_at: usize,
+    /// The first screen of an app with screens, which the look's data is of.
+    first: Option<vam_spec::app_place::At>,
+    /// The newest published version of the app, if one is kept (FA-R62, FA-R63).
+    published: Option<small_app::Published>,
+    /// The page as the check saw it: its id and version, `None` before a first publish.
+    seen: Option<(String, i64)>,
+}
+
+impl Small {
+    /// The warnings of the publish with what the look found: what it says of the data first, and
+    /// those of too many rows where an old app has them. `root` is the app folder. Says also
+    /// whether any of them came from the data.
+    async fn warnings_after(
+        self,
+        root: String,
+        looked: in_the_line::Looked,
+    ) -> (Vec<(String, String)>, bool) {
+        let mut from_data = looked.warning.is_some();
+        let Small {
+            checked,
+            judged,
+            mut warnings,
+            rows_at,
+            first,
+            ..
+        } = self;
+        if let Some(data) = looked.data.filter(|_| judged) {
+            let data = match &first {
+                Some(at) => vam_spec::blocks::with_here(&data, at),
+                None => data,
+            };
+            let trial = Trial {
+                checked,
+                data,
+                print: None,
+                root,
+            };
+            let rows = data_warnings(trial, HashMap::new(), CHECK_BUDGET).await;
+            from_data |= !rows.is_empty();
+            warnings.splice(rows_at..rows_at, rows);
+        }
+        if let Some(text) = looked.warning {
+            warnings.insert(0, (DATA_PATH.to_string(), text));
+        }
+        (warnings, from_data)
     }
+}
+
+/// The reading of an app made of files as a job; `entry` is its `app.blocks`.
+fn small_app_job(entry: &str) -> Job<SmallApp> {
+    let entry = entry.to_string();
+    let mut job = Job::new(move |files| read_small_app(&entry, files));
+    job.app = true;
+    job
+}
+
+/// `page_refused:` with each of `lines` on its own line.
+fn refused(lines: &[impl ToString]) -> PublishError {
+    typed(small_app_rules::refused(lines))
+}
+
+/// Reads the folder of an app made of files and lets the shared reader judge it (FA-R31,
+/// FA-R32). `data/` is left out; names and sizes are checked before any file is read.
+fn read_small_app(entry: &str, files: &dyn PageFiles) -> Result<SmallApp, PublishError> {
+    let root = root_of(entry);
+    let folder = AppFolder {
+        files,
+        root: root.clone(),
+    };
+    let data_prefix = format!("{SMALL_DATA}/");
+    let listed = files.list(&root);
+    let data = DataFolder {
+        folder: format!("{root}{SMALL_DATA}"),
+        has_files: listed
+            .iter()
+            .any(|(name, _)| name.starts_with(&data_prefix)),
+    };
+    let chosen: Vec<(&str, u64)> = listed
+        .iter()
+        .filter(|(name, _)| !name.is_empty() && !name.starts_with(&data_prefix))
+        .map(|(name, bytes)| (name.as_str(), *bytes))
+        .collect();
+    if let Some(faults) = app_files::too_large(&chosen) {
+        return Err(refused(&faults));
+    }
+
+    // Everything is asked for before any of it is judged: on an image that makes one pass.
+    // A file that is none of an app's is judged by its name alone.
+    let read: Vec<(&str, Result<Vec<u8>, ReadError>)> = chosen
+        .into_iter()
+        .map(|(name, bytes)| {
+            if app_files::is_app_file(name) {
+                (name, folder.read(name, bytes as usize))
+            } else {
+                (name, Ok(Vec::new()))
+            }
+        })
+        .collect();
+    let mut raw = BTreeMap::new();
+    for (name, read) in read {
+        let bytes =
+            read.map_err(|e| typed(format!("page_not_saved: `{name}`: {}", read_error_text(&e))))?;
+        raw.insert(name.to_string(), bytes);
+    }
+    let ReadApp { files, app } = small_app_rules::read_app(raw).map_err(|f| refused(&f))?;
+    Ok(SmallApp {
+        files,
+        app: app.map_err(|faults| refused(&faults)),
+        data,
+    })
+}
+
+/// Which page this is and at which version, to see whether another publish came between.
+fn version_of(page: Option<&PageRow>) -> Option<(String, i64)> {
+    page.map(|page| (page.page_id.clone(), page.current_version))
+}
+
+/// One line for each published change file that is gone, renamed or says something else, with its
+/// published text after it when that is short enough to read (FA-R62).
+fn changed_published(published: &Files, files: &Files) -> Vec<String> {
+    let kept = |name: &str, text: &str| {
+        let new = files.get(name);
+        new.is_some_and(|new| app_files::same_statements(text, new))
+    };
+    published
+        .iter()
+        .filter(|(name, text)| small_app::is_change(name) && !kept(name, text))
+        .take(MAX_FAULTS)
+        .flat_map(|(name, text)| {
+            let words = format!(
+                "{name} is published and can't change. Put it back, and add a new file for a new \
+                 change"
+            );
+            let short = text.chars().count() <= MAX_PUBLISHED_SHOWN;
+            [Some(words), short.then(|| text.trim_end().to_string())]
+        })
+        .flatten()
+        .collect()
+}
+
+/// Compares with what is published, sends the check to the machine of the agent's own run, then
+/// checks the page against what it answered (FA-R32, FA-R34, FA-R62, FA-R63). Nothing is in the
+/// line and nothing is saved.
+async fn prepare_small_app(
+    at: &in_the_line::Publishing<'_>,
+    read: SmallApp,
+    judged_at: Option<WidgetSize>,
+) -> Result<Prepared, PublishError> {
+    let SmallApp { files, app, data } = read;
+    let (store, layout, space_id, path) = (at.store, at.layout, at.space_id, at.path);
+    let not_checked = |why: String| {
+        tracing::warn!(space = space_id, why, "an app could not be checked");
+        typed(NOT_CHECKED)
+    };
+    let page = store
+        .page_at(space_id, path)
+        .map_err(|_| fault("page_not_saved: the page could not be recorded"))?;
+    let published = match &page {
+        Some(page) => {
+            let read = || small_app::published(store, layout, space_id, page);
+            crate::app_call::off_the_runtime(read).map_err(|why| {
+                tracing::warn!(page = %page.page_id, why, "the published files were not read");
+                fault("page_not_saved: the published app could not be read")
+            })?
+        }
+        None => None,
+    };
+    let old = match &published {
+        Some(published) => {
+            let changed = changed_published(&published.files, &files);
+            if !changed.is_empty() {
+                return Err(refused(&changed));
+            }
+            let tables = published.files.get("tables.sql").cloned();
+            Some(OldTables {
+                tables: tables.unwrap_or_default(),
+                changes: published.changes,
+            })
+        }
+        None => None,
+    };
+    // After the published files: a gap that a removed one leaves is told as that (FA-R62).
+    let app = app?;
+    let target = at
+        .machine()
+        .ok_or_else(|| not_checked("the run's machine is not there".to_string()))?;
+    // Nothing is saved after a check (FA-R41), also not by what an earlier request left open. A
+    // press holds the Space's line while it runs, and its permit is its own then. In an app's own
+    // place the publish holds the line itself.
+    let idle = at.place.is_none().then(|| {
+        let queues = crate::app_queue::queues();
+        queues.try_idle_turn(space_id)
+    });
+    if !matches!(idle, Some(None)) {
+        store.app_data.take_back(&target.session_id);
+    }
+    drop(idle);
+    let answered = small_app::ask(&target, path, files.clone(), CoreAsk::Check { old }, false)
+        .await
+        .map_err(|e| match e {
+            NoAnswer::CantRun => typed(CANT_RUN),
+            // A check has no data folder.
+            NoAnswer::NoData => not_checked("the check was answered as for data".to_string()),
+            NoAnswer::Hung(why) | NoAnswer::Unreachable(why) | NoAnswer::Bad { why, .. } => {
+                not_checked(why)
+            }
+        })?;
+    let columns = match small_app::judge_check(&app, &answered) {
+        Some(CheckFound::Columns(columns)) => columns,
+        Some(CheckFound::Wrong(lines)) => return Err(refused(&lines)),
+        None => return Err(not_checked("the answer can't be used".to_string())),
+    };
+    let shapes = small_app_rules::trusted_shapes(&app, &answered);
+    let tried = answered.core.tried;
+    let checked = guarded(CHECK_BUDGET * 5, move || {
+        check_small_page(files, &app, &columns, &shapes, &tried, data, judged_at)
+    })
+    .await;
+    let mut version = checked.unwrap_or_else(|()| Err(typed(CHECK_FAILED)))?;
+    if let Some(small) = &mut version.small {
+        small.published = published;
+        small.seen = version_of(page.as_ref());
+    }
+    Ok(version)
+}
+
+/// Makes the `page.json` of an app made of files, checks `app.blocks` against it (FA-R34,
+/// FA-R37) and gives the version to store: the files as they are, and that `page.json`.
+fn check_small_page(
+    files: Files,
+    app: &App,
+    columns: &BTreeMap<String, Vec<Column>>,
+    shapes: &BTreeMap<String, Value>,
+    tried: &[serde_json::Map<String, Value>],
+    data: DataFolder,
+    judged_at: Option<WidgetSize>,
+) -> Result<Prepared, PublishError> {
+    use crate::app_manifest as am;
+    // The reader of the files keeps every rule of `page.json`, so a break is VAM's own fault.
+    let broken = |why: String| {
+        fault(format!(
+            "page_not_saved: the made page.json breaks a rule ({why})"
+        ))
+    };
+    let max_secs = am::call_max_secs();
+    let (manifest, made) = small_app_rules::made_page_json(app, columns, shapes, max_secs)
+        .map_err(|e| match e {
+            NotMade::TooBig => typed(TOO_BIG),
+            NotMade::Broken(why) => broken(why),
+        })?;
+    let mut page_json = small_app_rules::page_json(app, columns, max_secs);
+    small_app_rules::shaped(&mut page_json, shapes);
+    let first = vam_spec::app_place::first(&page_json);
+    let checked = small_app_rules::page_faults_tried(&files, app, &page_json, tried)
+        .map_err(|faults| refused(&faults))?;
+    am::check_publish_rules(&manifest, &checked.asking_actions).map_err(|e| broken(e.text()))?;
+
+    let mut warnings: Vec<(String, String)> = layout::warnings_of(&checked, "app.blocks")
+        .into_iter()
+        .map(|text| (LAYOUT_PATH.to_string(), text))
+        .collect();
+    let risky = vam_spec::small_app::risky_name_warnings(app);
+    warnings.extend(
+        risky
+            .into_iter()
+            .map(|(file, text)| (format!("/{file}"), text)),
+    );
+    let fit = judged_at.and_then(|size| fit::warning(&fit::contents_of(&checked), size));
+    warnings.extend(fit.map(|text| (FIT_PATH.to_string(), text)));
+    let rows_at = warnings.len();
+    let of_file = |file: &str, text: String| (format!("/{file}"), text);
+    let of_files = app.warnings.iter();
+    warnings.extend(of_files.map(|w| of_file(&w.file, w.to_string())));
+    warnings.extend(checked.warnings.iter().map(|w| {
+        let text = vam_spec::small_app::warning_line(w);
+        of_file(w.file.as_deref().unwrap_or("app.blocks"), text)
+    }));
+
+    let mut pinned: Vec<(String, Vec<u8>)> = files
+        .iter()
+        .map(|(name, text)| (name.clone(), text.clone().into_bytes()))
+        .collect();
+    pinned.push((am::MANIFEST_FILE.to_string(), made));
+    let mut version = app_version(pinned, warnings.clone(), Some(data));
+    version.small = Some(Box::new(Small {
+        files,
+        checked,
+        judged: judged_at.is_some(),
+        warnings,
+        rows_at,
+        first,
+        published: None,
+        seen: None,
+    }));
+    Ok(version)
 }
 
 /// The file list of a stored app version: `(path, bytes)` (the pinned files).
@@ -891,6 +1274,13 @@ pub struct CopyRequest<'a> {
     pub space_id: &'a str,
 }
 
+/// Whether `file` of the pinned version of the app at `page_path` stays out of a workspace that is
+/// filled from the pin: the `page.json` that VAM made for an app made of files, with which its
+/// next publish would be refused (FA-R39).
+pub(crate) fn stays_out_of_workspace(page_path: &str, file: &str) -> bool {
+    file == crate::app_manifest::MANIFEST_FILE && vam_spec::small_app::is_small_app(page_path)
+}
+
 /// Copies a template into a new Space: the pinned version's app files become the Space's first
 /// commit (workspace HEAD; the pin holds no data folder file and no snapshot), then the copy is
 /// published as an app page of the caller's. The version has no run and no chat card. The files
@@ -926,7 +1316,10 @@ pub fn publish_copy(
 
     // The first commit: the files at the template's own path in the new workspace.
     let mut head = MerkleManifest::new(req.space_id.to_string(), None);
-    for (rel, bytes) in &files {
+    let in_workspace = files
+        .iter()
+        .filter(|(rel, _)| !stays_out_of_workspace(&template.path, rel));
+    for (rel, bytes) in in_workspace {
         let mut hashes = Vec::new();
         for payload in chunk_bytes(bytes) {
             hashes.push(
@@ -972,6 +1365,8 @@ pub fn publish_copy(
             bytes_total: stored.bytes_total,
             asset_count: stored.asset_count,
             clean_report: "[]",
+            published_by: Some(req.owner),
+            made_from: None,
         })
         .map_err(|_| failed("the page could not be recorded", String::new()))
         .inspect(|_| {
@@ -1071,8 +1466,124 @@ fn is_card_refresh(store: &SqliteWorkflowStore, run_id: &str) -> bool {
     source.is_some_and(|source| source.starts_with(crate::card_refresh::SOURCE_PREFIX))
 }
 
+/// What the answer of the first publish of an app in a run says before the company's rules
+/// (full-apps FA-R206).
+const COMPANY_RULES: &str = "Your company's rules for apps, written by an admin. If this app \
+    breaks one, change it and publish once more, unless the person asked for it. If not, do nothing.";
+
+/// The `companyRules` part of the answer to the stored version of an app (FA-R206): only for the
+/// first one of the run, and never in a run that only refreshes a pinned page, which nobody
+/// watches and which must not change the app (AH-R308). Where VAM can't tell, there is none.
+fn company_rules(
+    store: &SqliteWorkflowStore,
+    session_id: &str,
+    run_id: &str,
+    page_id: &str,
+    version: i64,
+) -> Option<String> {
+    let rules = crate::app_rules::for_session(store, session_id);
+    if rules.is_empty() {
+        return None;
+    }
+    // Not `is_card_refresh`: that one takes an unreadable source for no refresh.
+    let asked = store.run_source(run_id).and_then(|source| {
+        let refresh = crate::card_refresh::SOURCE_PREFIX;
+        Ok(!source.is_some_and(|source| source.starts_with(refresh))
+            && store.is_first_app_of_run(run_id, page_id, version)?)
+    });
+    match asked {
+        Ok(true) => Some(format!("{COMPANY_RULES}\n\n{rules}")),
+        Ok(false) => None,
+        Err(why) => {
+            tracing::warn!("{run_id}: the answer has no rules for apps: {why}");
+            None
+        }
+    }
+}
+
+/// The newest complete commit of the Space (PG-R2): the saved files a publish reads.
+fn newest_save(
+    store: &SqliteWorkflowStore,
+    layout: &Drive9Layout,
+    space_id: &str,
+    session_id: &str,
+    run_id: &str,
+    path: &str,
+) -> Result<TurnCommitRow, PublishError> {
+    let mut commit = store
+        .newest_complete_turn_commit_for_space(space_id)
+        .map_err(|_| fault("page_not_saved: the saved files could not be read"))?
+        .ok_or_else(|| {
+            typed(format!(
+                "page_not_saved: `{path}` is not saved yet; publish in a later step"
+            ))
+        })?;
+    // On a microVM a turn's copy is a file in its session's folder, which goes when the session
+    // ends. HEAD holds what an ended session left, so a run that publishes what an earlier one
+    // wrote reads it there (DS-R249).
+    if let Some(round) = crate::turn_commit::parse_image_token(&commit.manifest_hash) {
+        let ended = commit.run_id != run_id || commit.session_id != session_id;
+        let copy = layout.session_turn_image_path(&commit.session_id, round);
+        if ended && !copy.exists() {
+            let head = ManifestManager::new(layout.clone(), ChunkStore::new(layout.clone()))
+                .read_head(space_id)
+                .map_err(|_| typed("page_not_saved: the saved files could not be read"))?;
+            if let Some(head) = head {
+                commit.manifest_hash = head;
+            }
+        }
+    }
+    Ok(commit)
+}
+
+/// Where the files of one save are.
+fn source_of(
+    store: &SqliteWorkflowStore,
+    layout: &Drive9Layout,
+    space_id: &str,
+    session_id: &str,
+    round: u32,
+    hash: &str,
+) -> Result<Source, PublishError> {
+    // Files by the entry's folder: from the manifest on the process backend, from the commit's
+    // private image copy on a microVM (PG-R35).
+    Ok(match crate::turn_commit::parse_image_token(hash) {
+        Some(image) => Source::Image(layout.session_turn_image_path(session_id, image)),
+        None => Source::Manifest {
+            space_id: space_id.to_string(),
+            hash: hash.to_string(),
+            data: TurnData::new(store, layout, space_id, session_id, round)
+                .map_err(|_| typed("page_not_saved: the saved files could not be read"))?,
+        },
+    })
+}
+
+/// One call of the tool, with what the run says about itself.
+struct Ask {
+    session_id: String,
+    run_id: String,
+    call_id: String,
+    ctx: RunContext,
+    args: Args,
+    schedule_offered: bool,
+}
+
+/// What a publish to a shared app has beside that: the yes, and what starts a machine.
+struct Shared {
+    plan: card::PublishPlan,
+    store: Arc<SqliteWorkflowStore>,
+    manager: SessionManager,
+}
+
+/// Where the app of a publish is. The files are always those of the run's workspace.
+struct AppAt {
+    space_id: String,
+    path: String,
+}
+
 /// Runs one call: `Ok` is the tool result text (`{"pageId","version","kind","title"}`, `"size"`
-/// for a card or an app that has one, and `"warnings"` when there are any).
+/// for a card or an app that has one, `"warnings"` when there are any, and `"companyRules"` as
+/// [`company_rules`] says).
 pub async fn run(
     store: &SqliteWorkflowStore,
     layout: Drive9Layout,
@@ -1087,79 +1598,180 @@ pub async fn run(
     store
         .refuse_if_space_is_going(&ctx.space_id)
         .map_err(|e| typed(format!("page_not_saved: {e}")))?;
+    // What the person said yes to on the card of a shared app, once (team-apps TA-R137).
+    let plan = store.publish_cleared.take(session_id, call_id);
+    // A linked folder publishes to the shared app and never makes one of its own (TA-R135).
+    let folder = args.path.rsplit_once('/').filter(|_| args.kind == "app");
+    let linked = match folder {
+        Some((folder, _)) => store
+            .linked_app(&ctx.space_id, folder)
+            .map_err(|_| fault("page_not_saved: the page could not be recorded"))?,
+        None => None,
+    };
+    match (&linked, &plan) {
+        (Some(linked), _) if linked.being_made => return Err(typed(BEING_MADE)),
+        (Some(_), None) => return Err(typed(NOT_APPROVED)),
+        // The app was deleted since: the yes was not for an app of this folder's own.
+        (None, Some(_)) => return Err(typed(card::CHANGED)),
+        _ => {}
+    }
     if !publish_rate().allow(run_id, Instant::now()) {
         return Err(typed(format!(
             "rate_limited: a run publishes at most {MAX_PUBLISHES_PER_WINDOW} pages a minute; wait and try again"
         )));
     }
+    let ask = Ask {
+        session_id: session_id.to_string(),
+        run_id: run_id.to_string(),
+        call_id: call_id.to_string(),
+        ctx,
+        args,
+        schedule_offered,
+    };
+    let Some(plan) = plan else {
+        return publish(store, &layout, &ask, None).await;
+    };
+    let (store, manager) = store
+        .machines()
+        .ok_or_else(|| typed("page_not_saved: the app's machine could not be started"))?;
+    let shared = Shared {
+        plan,
+        store,
+        manager,
+    };
+    // A task of its own: a call that is dropped leaves neither half a machine nor a version
+    // without its tables.
+    let task =
+        tokio::spawn(async move { publish(&shared.store, &layout, &ask, Some(&shared)).await });
+    task.await.unwrap_or_else(|e| {
+        tracing::error!("a publish of a shared app stopped unexpectedly: {e}");
+        Err(fault("page_not_saved: the publish stopped unexpectedly"))
+    })
+}
 
-    // The newest complete commit of the Space (PG-R2).
-    let mut commit = store
-        .newest_complete_turn_commit_for_space(&ctx.space_id)
-        .map_err(|_| fault("page_not_saved: the saved files could not be read"))?
-        .ok_or_else(|| {
-            typed(format!(
-                "page_not_saved: `{}` is not saved yet; publish in a later step",
-                args.path
-            ))
-        })?;
-    // On a microVM a turn's copy is a file in its session's folder, which goes when the session
-    // ends. HEAD holds what an ended session left, so a run that publishes what an earlier one
-    // wrote reads it there (DS-R249).
-    if let Some(round) = crate::turn_commit::parse_image_token(&commit.manifest_hash) {
-        let ended = commit.run_id != run_id || commit.session_id != session_id;
-        let copy = layout.session_turn_image_path(&commit.session_id, round);
-        if ended && !copy.exists() {
-            let head = ManifestManager::new(layout.clone(), ChunkStore::new(layout.clone()))
-                .read_head(&ctx.space_id)
-                .map_err(|_| typed("page_not_saved: the saved files could not be read"))?;
-            if let Some(head) = head {
-                commit.manifest_hash = head;
+/// The publish of `ask`: of a page of the run's workspace, or with `shared` of the shared app.
+async fn publish(
+    store: &SqliteWorkflowStore,
+    layout: &Drive9Layout,
+    ask: &Ask,
+    shared: Option<&Shared>,
+) -> Result<String, PublishError> {
+    let Ask {
+        session_id,
+        run_id,
+        call_id,
+        ctx,
+        args,
+        schedule_offered,
+    } = ask;
+    let (session_id, run_id, call_id) = (session_id.as_str(), run_id.as_str(), call_id.as_str());
+    let recorded = || fault("page_not_saved: the page could not be recorded");
+    let folder = args.path.rsplit_once('/').map_or("", |(folder, _)| folder);
+    let call = shared.map(|shared| shared::Call {
+        store,
+        ctx,
+        session_id,
+        run_id,
+        call_id,
+        folder,
+        plan: &shared.plan,
+    });
+    let at = match shared {
+        Some(Shared { plan, .. }) => {
+            let page = store
+                .get_page_any_owner(&plan.page_id)
+                .map_err(|_| recorded())?;
+            let a_place = |page: &PageRow| store.is_app_place(&page.space_id).unwrap_or(false);
+            let page = page.filter(a_place).ok_or_else(|| typed(card::CHANGED))?;
+            // The card is for an app made of files with this title, and for no other call.
+            let for_this = args.kind == "app"
+                && vam_spec::small_app::is_small_app(&args.path)
+                && args.title == plan.title;
+            if !for_this {
+                return Err(typed(card::CHANGED));
+            }
+            AppAt {
+                space_id: page.space_id,
+                path: page.path,
             }
         }
-    }
-    // Files by the entry's folder: from the manifest on the process backend, from the commit's
-    // private image copy on a microVM (PG-R35).
-    let source = match crate::turn_commit::parse_image_token(&commit.manifest_hash) {
-        Some(round) => Source::Image(layout.session_turn_image_path(&commit.session_id, round)),
-        None => Source::Manifest {
+        None => AppAt {
             space_id: ctx.space_id.clone(),
-            hash: commit.manifest_hash.clone(),
-            data: TurnData::new(
-                store,
-                &layout,
-                &ctx.space_id,
-                &commit.session_id,
-                commit.round,
-            )
-            .map_err(|_| typed("page_not_saved: the saved files could not be read"))?,
+            path: args.path.clone(),
         },
     };
+    // The save the card was for, else the newest one.
+    let (saved_by, round, saved) = match shared {
+        Some(Shared { plan, .. }) => (
+            plan.save.session_id.clone(),
+            plan.save.round,
+            plan.save.hash.clone(),
+        ),
+        None => {
+            let commit = newest_save(store, layout, &ctx.space_id, session_id, run_id, &args.path)?;
+            (commit.session_id, commit.round, commit.manifest_hash)
+        }
+    };
+    // A save that the card was for and that can't be read now is gone.
+    let gone = |e: PublishError| match shared {
+        Some(_) => typed(card::SAVE_GONE),
+        None => e,
+    };
+    let source = source_of(store, layout, &ctx.space_id, &saved_by, round, &saved).map_err(gone)?;
     // Files that the commit's list leaves out because an app's data was deleted in their folder.
     let left_out = match &source {
         Source::Manifest { data, .. } => data.clone(),
         Source::Image(_) => TurnData::default(),
     };
-    let recorded = || fault("page_not_saved: the page could not be recorded");
-    let known = store
-        .page_at(&ctx.space_id, &args.path)
-        .map_err(|_| recorded())?;
+    let page_now = || {
+        store
+            .page_at(&at.space_id, &at.path)
+            .map_err(|_| recorded())
+    };
     // The stated size, else the one the page has. A card always has one (AH-R306).
-    let kept = known.as_ref().and_then(|page| page.size);
-    let size = args.size.or(kept).filter(|_| has_size(&args.kind));
-    let size = size.or((args.kind == "card").then_some(WidgetSize::SMALL));
-    let known = known.is_some();
+    let size_of = |page: Option<&PageRow>| {
+        let kept = page.and_then(|page| page.size);
+        let size = args.size.or(kept).filter(|_| has_size(&args.kind));
+        size.or((args.kind == "card").then_some(WidgetSize::SMALL))
+    };
+    let known = page_now()?;
+    let mut size = size_of(known.as_ref());
+    let mut known = known.is_some();
     let judged_at =
         (!is_card_refresh(store, run_id)).then(|| size.unwrap_or(crate::pins::DEFAULT_SIZE));
-    let prepared = if args.kind == "card" {
-        let mut read = read_with(&layout, source, &args.path, blocks_job(&args.path)).await?;
+    // The app's place in its line, and its machine. For a shared app both are taken before the
+    // check, which needs that machine (TA-R138).
+    let mut turn = None;
+    let mut place = None;
+    let mut prepared = if args.kind == "card" {
+        let mut read = read_with(layout, source, &args.path, blocks_job(&args.path)).await?;
         let from_data = match (read.value.trial.take(), judged_at) {
             (Some(trial), Some(_)) => data_warnings(trial, read.files.clone(), CHECK_BUDGET).await,
             _ => Vec::new(),
         };
         prepare_blocks(read, judged_at, from_data)?
+    } else if args.kind == "app" && vam_spec::small_app::is_small_app(&args.path) {
+        let job = small_app_job(&args.path);
+        let read = read_with(layout, source, &args.path, job)
+            .await
+            .map_err(gone)?;
+        if let (Some(call), Some(shared)) = (&call, shared) {
+            let entered =
+                shared::enter(call, &shared.store, &shared.manager, layout, &at.space_id).await?;
+            (turn, place) = (Some(entered.0), Some(entered.1));
+        }
+        let in_line = in_the_line::Publishing {
+            store,
+            layout,
+            session_id,
+            run_id,
+            space_id: &at.space_id,
+            path: &at.path,
+            place: place.as_ref(),
+        };
+        prepare_small_app(&in_line, read.value, judged_at).await?
     } else if args.kind == "app" {
-        let mut read = read_with(&layout, source, &args.path, app_job(&args.path)).await?;
+        let mut read = read_with(layout, source, &args.path, app_job(&args.path)).await?;
         // A refresh of a pinned card hears nothing about its rows, so nothing is drawn for it.
         let from_data = match (read.value.trial.take(), judged_at) {
             (Some(trial), Some(_)) => data_warnings(trial, read.files.clone(), CHECK_BUDGET).await,
@@ -1167,41 +1779,107 @@ pub async fn run(
         };
         prepare_app(read, judged_at, from_data)
     } else {
-        let read = read_with(&layout, source, &args.path, clean_job(&args.path)).await?;
+        let read = read_with(layout, source, &args.path, clean_job(&args.path)).await?;
         prepare_document(read, &args.path)?
     };
 
     // Caps (PG-R12): the cleaner enforces the version's, this checks what is about to be stored,
     // and a new page must fit the Space.
-    if prepared.asset_count > MAX_ASSETS || prepared.asset_bytes > MAX_VERSION_BYTES {
+    // An app made of files may hold more files (FA-R241). Its change files don't count towards
+    // them (FA-R60), and neither does the `page.json` that VAM made.
+    let (files, most) = match &prepared.small {
+        Some(small) => {
+            let own = small.files.len() - small_app::change_count(&small.files) as usize;
+            (own, app_files::MAX_FILES)
+        }
+        None => (prepared.asset_count, MAX_ASSETS),
+    };
+    if files > most || prepared.asset_bytes > MAX_VERSION_BYTES {
         return Err(typed(format!(
-            "too_large: a version holds at most {MAX_ASSETS} files and {MAX_VERSION_BYTES} bytes"
+            "too_large: a version holds at most {most} files and {MAX_VERSION_BYTES} bytes"
         )));
     }
-    if let Some(data) = &prepared.data {
-        let has_files = data.has_files || left_out.has_files(&data.folder);
-        check_data_folder(
+    let has_room = |data: Option<&DataFolder>, known: bool| {
+        // A shared app is there already, and its data folder stays where it is.
+        if shared.is_some() {
+            return Ok(());
+        }
+        if let Some(data) = data {
+            let has_files = data.has_files || left_out.has_files(&data.folder);
+            check_data_folder(
+                store,
+                layout,
+                &ctx.space_id,
+                &args.path,
+                &data.folder,
+                has_files,
+            )?;
+        }
+        if !known
+            && store
+                .count_pages_in_space(&ctx.space_id)
+                .map_err(|_| recorded())?
+                >= MAX_PAGES_PER_SPACE
+        {
+            return Err(typed(format!(
+                "too_large: a Space holds at most {MAX_PAGES_PER_SPACE} pages"
+            )));
+        }
+        Ok(())
+    };
+    has_room(prepared.data.as_ref(), known)?;
+
+    // An app made of files takes its place in the Space's line, where its data is looked at with
+    // the new files before anything is stored (FA-R35, FA-R73). The place is given back when this
+    // ends.
+    let small = prepared.small.take();
+    let mut to_prepare = None;
+    let mut data_warning = None;
+    if let Some(small) = small {
+        if turn.is_none() {
+            turn = Some(in_the_line::turn(&at.space_id).await?);
+        }
+        store
+            .refuse_if_space_is_going(&at.space_id)
+            .map_err(|e| typed(format!("page_not_saved: {e}")))?;
+        // Another publish may have been here while this one waited.
+        let page = page_now()?;
+        // What was compared at the check is not what is published now (FA-R63).
+        if version_of(page.as_ref()) != small.seen {
+            return Err(typed(PUBLISHED_MEANWHILE));
+        }
+        (size, known) = (size_of(page.as_ref()), page.is_some());
+        let published = small.published.as_ref();
+        let in_line = in_the_line::Publishing {
             store,
-            &layout,
-            &ctx.space_id,
-            &args.path,
-            &data.folder,
-            has_files,
-        )?;
-    }
-    if !known
-        && store
-            .count_pages_in_space(&ctx.space_id)
-            .map_err(|_| recorded())?
-            >= MAX_PAGES_PER_SPACE
-    {
-        return Err(typed(format!(
-            "too_large: a Space holds at most {MAX_PAGES_PER_SPACE} pages"
-        )));
+            layout,
+            session_id,
+            run_id,
+            space_id: &at.space_id,
+            path: &at.path,
+            place: place.as_ref(),
+        };
+        let looked = in_the_line::look(&in_line, page.as_ref(), published, &small.files).await;
+        // A refusal can say what the data of a shared app is like.
+        if let (Some(call), Err(_)) = (&call, &looked) {
+            shared::mark_words(call)?;
+        }
+        let looked = looked?;
+        // Nothing is prepared on a machine that has lost the app's data.
+        to_prepare = (!looked.data_missing).then(|| (small.files.clone(), looked.runs));
+        data_warning = looked.warning.clone();
+        let root = root_of(&args.path);
+        let (said, from_data) = small.warnings_after(root, looked).await;
+        if let Some(call) = call.as_ref().filter(|_| from_data) {
+            shared::mark_words(call)?;
+        }
+        prepared.warn(said);
+        // Meanwhile another publish may have taken the folder or the Space's last place.
+        has_room(prepared.data.as_ref(), known)?;
     }
 
     let stored = {
-        let (layout, space) = (layout.clone(), ctx.space_id.clone());
+        let (layout, space) = (layout.clone(), at.space_id.clone());
         let (files, count) = (prepared.files, prepared.asset_count as i64);
         tokio::task::spawn_blocking(move || store_files(&layout, &space, &files, count))
             .await
@@ -1214,40 +1892,114 @@ pub async fn run(
     };
 
     let clean_report = prepared.clean_report;
-    let warnings = prepared.answer_warnings;
-    let published = store
-        .publish_page_version(&NewVersion {
-            owner_user_id: &ctx.owner,
-            space_id: &ctx.space_id,
-            path: &args.path,
-            kind: &args.kind,
-            title: &args.title,
-            size,
-            refresh_note: args.refresh.as_deref(),
-            agent_urn: &ctx.agent_urn,
-            agent_version: &ctx.agent_version,
-            thread_id: &ctx.thread_id,
-            manifest_hash: &stored.manifest_hash,
-            source_manifest: Some(&commit.manifest_hash),
-            run_id,
-            call_id,
-            bytes_total: stored.bytes_total,
-            asset_count: stored.asset_count,
-            clean_report: &clean_report,
-        })
-        .map_err(|_| fault("page_not_saved: the page could not be recorded"))?;
+    let mut warnings = prepared.answer_warnings;
+    // Asked once more right before the version is stored: the look and the trial were waits too.
+    // What a refused publish has stored is named by no version.
+    let unstore = || {
+        if !store
+            .page_manifest_in_use(&stored.manifest_hash)
+            .unwrap_or(true)
+        {
+            delete_manifest(store, layout, &at.space_id, &stored.manifest_hash);
+        }
+    };
+    let now = call.as_ref().map(shared::still).transpose();
+    let now = now.inspect_err(|_| unstore())?;
+    // The note of a shared app stays as it is (TA-R140).
+    let refresh_note = match &now {
+        Some((page, _)) => page.refresh_note.as_deref(),
+        None => args.refresh.as_deref(),
+    };
+    let version = NewVersion {
+        owner_user_id: &ctx.owner,
+        space_id: &at.space_id,
+        path: &at.path,
+        kind: &args.kind,
+        title: &args.title,
+        size,
+        refresh_note,
+        agent_urn: &ctx.agent_urn,
+        agent_version: &ctx.agent_version,
+        thread_id: &ctx.thread_id,
+        manifest_hash: &stored.manifest_hash,
+        source_manifest: Some(&saved),
+        run_id,
+        call_id,
+        bytes_total: stored.bytes_total,
+        asset_count: stored.asset_count,
+        clean_report: &clean_report,
+        published_by: Some(&ctx.owner),
+        made_from: shared.map(|shared| shared.plan.base),
+    };
+    let published = match shared {
+        Some(Shared { plan, .. }) => {
+            let shown = Shown {
+                title: &plan.app_title,
+                people: plan.people,
+                opens_buttons: !plan.opens.is_empty(),
+            };
+            store
+                .publish_to_shared_app(&version, &plan.page_id, &ctx.space_id, folder, &shown)
+                .map_err(|_| recorded())
+                .and_then(|out| match out {
+                    Some(out) => Ok(out),
+                    // The words of the check that the commit failed, when one has some.
+                    None => {
+                        call.as_ref().map(shared::still).transpose()?;
+                        Err(typed(card::CHANGED))
+                    }
+                })
+                .inspect_err(|_| unstore())?
+        }
+        None => store
+            .publish_page_version(&version)
+            .map_err(|_| recorded())?,
+    };
+    if shared.is_some() && args.refresh.is_some() {
+        warnings.insert(0, NO_REFRESH.to_string());
+    }
 
     if prepared.data.is_some() {
         settle_data(
             store,
-            &layout,
-            &ctx.space_id,
-            session_id,
+            layout,
+            &at.space_id,
+            place.as_ref().map_or(session_id, |place| &place.session_id),
             run_id,
             &published.page_id,
             known,
         );
     }
+    // The changes, the tables and the first screen, still in the line (FA-R38, FA-R74). A failure
+    // is a warning: the publish stands.
+    if let Some((files, runs)) = to_prepare {
+        let in_line = in_the_line::Publishing {
+            store,
+            layout,
+            session_id,
+            run_id,
+            space_id: &at.space_id,
+            path: &at.path,
+            place: place.as_ref(),
+        };
+        let prepared = in_the_line::prepare(&in_line, &published.page_id, files, runs).await;
+        if let Some(mut warning) = prepared {
+            // The version is stored, so a chat that can't be marked is told no words instead.
+            if call
+                .as_ref()
+                .is_some_and(|call| shared::mark_words(call).is_err())
+            {
+                warning = NOT_PREPARED.to_string();
+            }
+            // After a failed trial of the changes there is one warning of them (FA-R74).
+            if runs.changes && !runs.tried {
+                warnings.retain(|said| Some(said) != data_warning.as_ref());
+            }
+            warnings.insert(0, warning);
+            warnings.truncate(MAX_ANSWER_WARNINGS);
+        }
+    }
+    drop(turn);
 
     // A card refresh run that publishes the pin's page settles the pin (DB-R29).
     if let Err(e) = store.mark_pin_refreshed(run_id, &published.page_id) {
@@ -1258,7 +2010,7 @@ pub async fn run(
     // still names it (identical content shares one file).
     for hash in &published.pruned {
         if !store.page_manifest_in_use(hash).unwrap_or(true) {
-            delete_manifest(store, &layout, &ctx.space_id, hash);
+            delete_manifest(store, layout, &at.space_id, hash);
         }
     }
 
@@ -1271,7 +2023,7 @@ pub async fn run(
             &args.kind,
             &args.title,
             size,
-            &page_card_offers(&args.kind, schedule_offered),
+            &page_card_offers(&args.kind, *schedule_offered),
         );
     }
     let mut answer = json!({
@@ -1285,6 +2037,12 @@ pub async fn run(
     }
     if !warnings.is_empty() {
         answer["warnings"] = json!(warnings);
+    }
+    if args.kind == "app" {
+        let (page_id, version) = (&published.page_id, published.version);
+        if let Some(rules) = company_rules(store, session_id, run_id, page_id, version) {
+            answer["companyRules"] = json!(rules);
+        }
     }
     Ok(answer.to_string())
 }
@@ -1301,20 +2059,36 @@ fn check_data_folder(
 ) -> Result<(), PublishError> {
     let unread = |_| typed("page_not_saved: the page could not be recorded");
     let apps = store.apps_in_space(space_id).map_err(unread)?;
-    let page = apps.iter().find(|page| page.path == path);
+    // By its path, whatever kind it shows now: a page that was an app keeps its own data set.
+    let page = store.page_at(space_id, path).map_err(unread)?;
     let refusal = crate::data_sets::publishing::check_folder(
         store,
         layout,
         space_id,
-        page.map(|page| page.page_id.as_str()),
+        page.as_ref().map(|page| page.page_id.as_str()),
         folder,
         has_files,
     )
     .map_err(unread)?;
-    match refusal {
-        Some(refusal) => Err(invalid_at("/dataFolder", refusal.text())),
-        None => Ok(()),
+    let Some(refusal) = refusal else {
+        return Ok(());
+    };
+    // The author of an app made of files has no `page.json` to look in: the folder is named
+    // (FA-R50). That holds for an old app in the folder of such an app too.
+    let made_of_files = |path: &str| vam_spec::small_app::is_small_app(path);
+    let with_one = made_of_files(path)
+        || apps.iter().any(|other| {
+            made_of_files(&other.path)
+                && crate::data_sets::overlaps(
+                    &format!("{}{SMALL_DATA}", root_of(&other.path)),
+                    folder,
+                )
+        });
+    if with_one {
+        let text = refusal.text();
+        return Err(typed(format!("manifest_invalid: {folder}: {text}")));
     }
+    Err(invalid_at("/dataFolder", refusal.text()))
 }
 
 /// The data set of the app that was just published. A failure is an event on the run and never
@@ -1801,6 +2575,8 @@ fn blocks_job(entry: &str) -> Job<BlocksOut> {
         let opts = CheckOptions {
             kind: Kind::Card,
             files: Some(&scoped),
+            app: None,
+            stored: false,
         };
         let checked = check(&program, manifest.as_ref(), snapshot.as_ref(), &opts)
             .map_err(|f| refuse(f.to_text()))?;
@@ -1850,7 +2626,7 @@ fn blocks_job(entry: &str) -> Job<BlocksOut> {
                 "catalogDigest": checked.catalog_digest,
                 "warnings": checked.warnings,
             }),
-            contents: fit::contents(&checked.program),
+            contents: fit::contents_of(&checked),
             root: root.clone(),
             trial: too_big.then(|| Trial {
                 checked: checked.clone(),
@@ -1864,6 +2640,8 @@ fn blocks_job(entry: &str) -> Job<BlocksOut> {
 
 /// What a publish is about to store.
 struct Prepared {
+    /// What is still to do in the Space's line, for an app made of files.
+    small: Option<Box<Small>>,
     files: Vec<(String, Vec<u8>)>,
     asset_count: usize,
     asset_bytes: usize,
@@ -1873,6 +2651,22 @@ struct Prepared {
     answer_warnings: Vec<String>,
     /// Only for an app that names one.
     data: Option<DataFolder>,
+}
+
+impl Prepared {
+    /// Sets the warnings, as `(path, message)`: the stored report and what the answer says.
+    fn warn(&mut self, warnings: Vec<(String, String)>) {
+        let report: Vec<Value> = warnings
+            .iter()
+            .map(|(path, message)| json!({ "path": path, "message": message }))
+            .collect();
+        self.clean_report = serde_json::to_string(&report).unwrap_or_else(|_| "[]".into());
+        self.answer_warnings = warnings
+            .into_iter()
+            .map(|(_, message)| message)
+            .take(MAX_ANSWER_WARNINGS)
+            .collect();
+    }
 }
 
 fn file_of(read: &HashMap<String, Vec<u8>>, path: &str) -> Result<Vec<u8>, PublishError> {
@@ -1913,6 +2707,7 @@ fn prepare_blocks(
         stored.push((format!("{ASSET_DIR}{asset}"), bytes.clone()));
     }
     Ok(Prepared {
+        small: None,
         files: stored,
         asset_count: out.assets.len(),
         asset_bytes,
@@ -1946,6 +2741,7 @@ fn prepare_document(read: Read<CleanPage>, entry: &str) -> Result<Prepared, Publ
         stored.push((format!("{ASSET_DIR}{path}"), bytes.clone()));
     }
     Ok(Prepared {
+        small: None,
         asset_count: assets.len(),
         asset_bytes,
         clean_report: serde_json::to_string(&page.warnings).unwrap_or_else(|_| "[]".into()),
@@ -2007,14 +2803,31 @@ pub fn receipt_lines(store: &SqliteWorkflowStore, run_id: &str) -> Vec<Value> {
         .unwrap_or_default()
         .iter()
         .map(|v| {
-            json!({
+            let mut line = json!({
                 "callId": v.call_id,
                 "pageId": v.page_id,
                 "version": v.version,
                 "manifestHash": v.manifest_hash,
-            })
+            });
+            // A shared app is not the run's own, so its line says which and whose (TA-R143).
+            if let Some(page) = shared_page_of(store, v) {
+                line["title"] = json!(page.title);
+                line["owner"] = json!(store.shown_name(&page.owner_user_id));
+            }
+            line
         })
         .collect()
+}
+
+/// The page of a version in an app's own place, while it exists and the person who published may
+/// still see it: a title and an owner's name can change after that ends.
+fn shared_page_of(store: &SqliteWorkflowStore, version: &VersionRow) -> Option<PageRow> {
+    let page = store.get_page_any_owner(&version.page_id).ok()??;
+    if !store.is_app_place(&page.space_id).ok()? {
+        return None;
+    }
+    let who = version.published_by.as_deref()?;
+    crate::app_call::let_in(store, &version.page_id, who, crate::page_share::Level::Look).ok()
 }
 
 // ---- reading a stored page (the routes' side) ---------------------------------------------
@@ -2186,6 +2999,8 @@ fn render_blocks(
     let opts = CheckOptions {
         kind: Kind::Card,
         files: Some(&files),
+        app: None,
+        stored: true,
     };
     let draw = || {
         let checked = check(&program, page_json.as_ref(), snapshot.as_ref(), &opts)
@@ -2303,8 +3118,8 @@ fn head_snapshot(
     Ok(read_file(&chunks, &manifest, &full)?.and_then(|bytes| serde_json::from_slice(&bytes).ok()))
 }
 
-/// The snapshot of the app whose `page.json` is `page_path`, read from the manifest `head_hash`:
-/// the file the HEAD's own `page.json` names, kept only when it is a JSON object within lane 4's
+/// The snapshot of the app at `page_path`, read from the manifest `head_hash`: the file that the
+/// HEAD's own `page.json` names (`pinned`, the published one, for an app made of files), kept only when it is a JSON object within lane 4's
 /// cap (DF-R23, DF-R24). `None` when the page file, the snapshot, or a good object is missing.
 fn good_snapshot_at(
     store: &SqliteWorkflowStore,
@@ -2312,6 +3127,7 @@ fn good_snapshot_at(
     space_id: &str,
     head_hash: &str,
     page_path: &str,
+    pinned: Option<Vec<u8>>,
 ) -> Option<String> {
     use crate::app_manifest as am;
     let chunks = ChunkStore::new(layout.clone());
@@ -2329,7 +3145,10 @@ fn good_snapshot_at(
         }
         read_file(&chunks, &manifest, &full).ok()?
     };
-    let raw = read(page_path, am::MAX_MANIFEST_BYTES as u64)?;
+    let raw = match pinned {
+        Some(raw) => raw,
+        None => read(page_path, am::MAX_MANIFEST_BYTES as u64)?,
+    };
     let value: Value = serde_json::from_slice(&raw).ok()?;
     let app = am::validate(&value).ok()?;
     let rel = join_path(&root_of(page_path), app.snapshot.as_deref()?)?;
@@ -2391,7 +3210,16 @@ pub fn refresh_app_snapshots(
 ) -> Result<usize, crate::error::OrchestratorError> {
     let mut updated = 0;
     for (page_id, path, _) in store.app_pages_in_space(space_id)? {
-        if let Some(text) = good_snapshot_at(store, layout, space_id, head_hash, &path) {
+        // A workspace holds no `page.json` of an app made of files (FA-R39).
+        let pinned = if vam_spec::small_app::is_small_app(&path) {
+            let Some(raw) = published_page_json(store, layout, &page_id)? else {
+                continue;
+            };
+            Some(raw)
+        } else {
+            None
+        };
+        if let Some(text) = good_snapshot_at(store, layout, space_id, head_hash, &path, pinned) {
             if store.set_page_snapshot(&page_id, &text, now_ms)? {
                 updated += 1;
             }
@@ -2400,18 +3228,78 @@ pub fn refresh_app_snapshots(
     Ok(updated)
 }
 
+/// The `page.json` of the page's current version.
+fn published_page_json(
+    store: &SqliteWorkflowStore,
+    layout: &Drive9Layout,
+    page_id: &str,
+) -> Result<Option<Vec<u8>>, crate::error::OrchestratorError> {
+    let Some(page) = store.get_page_any_owner(page_id)? else {
+        return Ok(None);
+    };
+    let Some(version) = store.get_page_version(page_id, page.current_version)? else {
+        return Ok(None);
+    };
+    let file = crate::app_manifest::MANIFEST_FILE;
+    Ok(
+        read_app_file(layout, &page.space_id, &version.manifest_hash, file)
+            .ok()
+            .flatten(),
+    )
+}
+
 /// Renders an app version's pinned `page.blocks` with `theme` and the data `data` names (AP-R35,
 /// PG-R47): checked against the pinned `page.json`, drawn through lane 1's renderer and cleaner.
-/// No VM is started. `page_path` is the page's `page.json` path in the Space.
+/// No VM is started. `page_path` is the page's `page.json` path in the Space. An app with screens
+/// is drawn at the place `at`, or on its first screen (full-apps FA-R256): `data` is that place's.
+/// Each of its screens gets the look of all of them (FA-R267).
 pub fn read_app_rendered(
     layout: &Drive9Layout,
     space_id: &str,
     manifest_hash: &str,
     page_path: &str,
     data: &AppData,
+    at: Option<&At>,
     theme: &vam_spec::blocks::Theme,
 ) -> Result<StoredVersion, DrawError> {
-    use vam_spec::blocks::{check_app_page, draw_app_page};
+    let look = Look::AllScreens;
+    render_app(
+        layout,
+        space_id,
+        manifest_hash,
+        page_path,
+        data,
+        at,
+        theme,
+        look,
+    )
+}
+
+/// Which style and names a screen of an app is drawn with.
+#[derive(Clone, Copy)]
+enum Look {
+    /// Those of every screen, so that a move swaps the screen in place (FA-R267).
+    AllScreens,
+    /// Its own alone, which is all that a widget needs.
+    OwnScreen,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_app(
+    layout: &Drive9Layout,
+    space_id: &str,
+    manifest_hash: &str,
+    page_path: &str,
+    data: &AppData,
+    at: Option<&At>,
+    theme: &vam_spec::blocks::Theme,
+    look: Look,
+) -> Result<StoredVersion, DrawError> {
+    use vam_spec::app_files::design::PRINT_CSS;
+    use vam_spec::blocks::design::Shown;
+    use vam_spec::blocks::{
+        check_app_page, check_app_screen, draw_app_open, share_look, with_here,
+    };
     let manifest = load_manifest(layout, space_id, manifest_hash)?;
     let chunks = ChunkStore::new(layout.clone());
     let files = PinnedFiles(Listed::new(&chunks, &manifest));
@@ -2423,19 +3311,108 @@ pub fn read_app_rendered(
     let program =
         read_file(&chunks, &manifest, &app.page)?.ok_or_else(|| format!("{} missing", app.page))?;
     let program = String::from_utf8(program).map_err(|e| DrawError::Page(e.to_string()))?;
-    let snapshot = data.read(layout, space_id, page_path, app.snapshot.as_deref())?;
+    let mut snapshot = data.read(layout, space_id, page_path, app.snapshot.as_deref())?;
+    // Only an app made of files has screens: a place with its file.
+    let screen = match vam_spec::small_app::is_small_app(page_path) {
+        true => at.cloned().or_else(|| vam_spec::app_place::first(&value)),
+        false => None,
+    };
+    let screen = match screen {
+        Some(at) => {
+            let name = format!("screens/{}.blocks", at.screen);
+            let bytes =
+                read_file(&chunks, &manifest, &name)?.ok_or_else(|| format!("{name} missing"))?;
+            let text = String::from_utf8(bytes).map_err(|e| DrawError::Page(e.to_string()))?;
+            let empty = Value::Object(Default::default());
+            snapshot = Some(with_here(snapshot.as_ref().unwrap_or(&empty), &at));
+            Some((at.screen, text))
+        }
+        None => None,
+    };
+    // The own blocks and the design of an app made of files, from the files that the version
+    // pins. The design is checked again here, once for all screens.
+    let small = vam_spec::small_app::is_small_app(page_path);
+    let shown = match small {
+        true => {
+            let mut sources = app_files::Files::new();
+            for file in &manifest.files {
+                let name = file.path.as_str();
+                let drawn = ["parts/", "screens/", "design/"]
+                    .iter()
+                    .any(|folder| name.starts_with(folder));
+                if drawn || name == app.page {
+                    if let Some(bytes) = read_file(&chunks, &manifest, name)? {
+                        let text =
+                            String::from_utf8(bytes).map_err(|e| DrawError::Page(e.to_string()))?;
+                        sources.insert(name.to_string(), text);
+                    }
+                }
+            }
+            Shown::of(&sources)
+        }
+        false => Shown::default(),
+    };
+    if let Some(fault) = &shown.left_out {
+        tracing::warn!(
+            page = page_path,
+            file = fault.file,
+            line = fault.line.unwrap_or_default(),
+            "the app's design no longer passes and was left out"
+        );
+    }
+    // The design's own print style is drawn as checked, never read as a file (FA-R345).
+    let own_paper = small && matches!(&app.print_css, Ok(Some(name)) if name == PRINT_CSS);
     // The print style reads through its own source, so a fault in it never counts against the page.
     let print_files = PinnedFiles(Listed::new(&chunks, &manifest));
     let draw = || {
-        let checked =
-            check_app_page(&program, &value, snapshot.as_ref(), &files).map_err(DrawError::Page)?;
+        let mut checked = match &screen {
+            Some((name, text)) => check_app_screen(&program, text, name, &value, &files, &shown),
+            None => check_app_page(&program, &value, snapshot.as_ref(), &files, &shown),
+        }
+        .map_err(DrawError::Page)?;
+        if let (Look::AllScreens, Some((open, _))) = (look, &screen) {
+            let mut all = Vec::new();
+            for name in value["screens"]
+                .as_object()
+                .into_iter()
+                .flat_map(|s| s.keys())
+            {
+                if name == open {
+                    all.push((name.clone(), checked.clone()));
+                    continue;
+                }
+                // A screen that can't be read or checked opens for no one, so it adds nothing.
+                let file = format!("screens/{name}.blocks");
+                let Some(bytes) = read_file(&chunks, &manifest, &file)? else {
+                    continue;
+                };
+                let text = String::from_utf8_lossy(&bytes);
+                if let Ok(other) = check_app_screen(&program, &text, name, &value, &files, &shown) {
+                    all.push((name.clone(), other));
+                }
+            }
+            share_look(&mut checked, all);
+        }
         let render = |source: &PinnedFiles<'_>, print: Option<&str>| {
-            draw_app_page(&checked, snapshot.as_ref(), theme, source, print)
-                .map_err(DrawError::Page)
+            let (page, left_empty) =
+                draw_app_open(&checked, snapshot.as_ref(), theme, source, print)
+                    .map_err(DrawError::Page)?;
+            // Never the words of a fault: they could quote the app's data.
+            for issue in left_empty {
+                tracing::warn!(
+                    page = page_path,
+                    file = issue.file.as_deref().unwrap_or_default(),
+                    line = issue.line,
+                    code = ?issue.code,
+                    "a place of an HTML part was left empty"
+                );
+            }
+            Ok(page)
         };
         // A page that is too big keeps its print style and shows fewer rows (AL-R114). A print
         // style that breaks another cap never stops the page from opening (CO-R210).
-        if let Some(css) = app_print_css(&app, &print_files) {
+        let print = (!own_paper).then(|| app_print_css(&app, &print_files));
+        if let Some(css) = print.flatten() {
             match print_files.0.settle(render(&print_files, Some(&css))) {
                 Ok(page) => return Ok(page),
                 Err(with_style) => {
@@ -2447,7 +3424,13 @@ pub fn read_app_rendered(
     };
     let outcome = draw();
     let page = files.0.settle(outcome)?;
-    let clean = serde_json::to_value(&page).map_err(|e| e.to_string())?;
+    let mut clean = serde_json::to_value(&page).map_err(|e| e.to_string())?;
+    // The app's colour, if the company allows that name now (FA-R347).
+    if let Ok(Some(accent)) = &app.accent {
+        if theme.accents.contains(accent) {
+            clean["accent"] = Value::from(accent.as_str());
+        }
+    }
     Ok(StoredVersion {
         html: index_html(&page),
         assets: assets_of(&clean),
@@ -2479,6 +3462,7 @@ pub async fn read_app_rendered_guarded(
     manifest_hash: String,
     page_path: String,
     data: AppData,
+    at: Option<At>,
     theme: vam_spec::blocks::Theme,
 ) -> Result<Result<StoredVersion, DrawError>, ()> {
     guarded(Duration::from_secs(5), move || {
@@ -2488,7 +3472,33 @@ pub async fn read_app_rendered_guarded(
             &manifest_hash,
             &page_path,
             &data,
+            at.as_ref(),
             &theme,
+        )
+    })
+    .await
+}
+
+/// The first screen of an app as a page read shows it, and so a widget: with no more style than
+/// it needs itself (FA-R261, FA-R267).
+pub async fn read_app_widget_guarded(
+    layout: Drive9Layout,
+    space_id: String,
+    manifest_hash: String,
+    page_path: String,
+    data: AppData,
+    theme: vam_spec::blocks::Theme,
+) -> Result<Result<StoredVersion, DrawError>, ()> {
+    guarded(Duration::from_secs(5), move || {
+        render_app(
+            &layout,
+            &space_id,
+            &manifest_hash,
+            &page_path,
+            &data,
+            None,
+            &theme,
+            Look::OwnScreen,
         )
     })
     .await
@@ -2630,9 +3640,10 @@ pub fn delete_manifest(
     }
 }
 
-/// At start: deletes every page manifest file no version row names (PG-R14). The manifest is
-/// written before its row, so a crash between the two leaves one of these. A name that is not a
-/// page manifest (a turn manifest, a `.tmp-` file) is never touched. Returns how many went.
+/// At start: deletes every page manifest file that no version of a page of its workspace names
+/// (PG-R14, team-apps TA-R7). The manifest is written before its row, so a crash between the two
+/// leaves one of these, and so does an app that moved out. A name that is not a page manifest (a
+/// turn manifest, a `.tmp-` file) is never touched. Returns how many went.
 pub fn sweep_orphan_manifests(store: &SqliteWorkflowStore, layout: &Drive9Layout) -> usize {
     let Ok(spaces) = std::fs::read_dir(layout.workspaces_dir()) else {
         return 0;
@@ -2642,21 +3653,9 @@ pub fn sweep_orphan_manifests(store: &SqliteWorkflowStore, layout: &Drive9Layout
         let Some(space_id) = space.file_name().to_str().map(str::to_string) else {
             continue;
         };
-        let Ok(files) = std::fs::read_dir(layout.manifests_dir(&space_id)) else {
-            continue;
-        };
-        for file in files.flatten() {
-            let name = file.file_name().to_string_lossy().to_string();
-            let Some(hash) = name.strip_prefix(MANIFEST_PREFIX) else {
-                continue;
-            };
-            // A failed lookup keeps the file: only a clear "no row" deletes.
-            if matches!(store.page_manifest_in_use(hash), Ok(false)) {
-                delete_manifest(store, layout, &space_id, hash);
-                removed += 1;
-            }
-        }
+        removed += crate::app_move::remove_unused_lists(store, layout, &space_id);
     }
+    crate::app_move::remove_left_places(store, layout, true);
     if removed > 0 {
         tracing::info!(removed, "orphan page manifests removed at start");
     }
@@ -2756,6 +3755,26 @@ mod tests {
                 err.text().starts_with("page_not_found_in_workspace"),
                 "{bad}: {err:?}"
             );
+        }
+    }
+
+    #[test]
+    fn the_long_address_names_the_same_file() {
+        for long in [
+            "/mnt/drive9/workspace/a/b.html",
+            "/mnt/drive9/workspace//a/./b.html",
+        ] {
+            assert_eq!(normalize_entry_path(long).unwrap(), "a/b.html", "{long}");
+        }
+        for bad in [
+            "/mnt/drive9/workspace",
+            "/mnt/drive9/workspace/",
+            "/mnt/drive9/workspacefoo/a.html",
+            "/mnt/drive9/skills/a.html",
+            "/mnt/drive9/workspace/../a.html",
+            "/mnt/drive9/workspace/.vam/SYSTEM.md",
+        ] {
+            assert!(normalize_entry_path(bad).is_err(), "{bad}");
         }
     }
 
@@ -2929,6 +3948,8 @@ mod tests {
         run: String,
         /// The Space (the sessions' workspace id) the commits belong to.
         space: String,
+        /// Whether the next commit is of a step that has not ended, so no publish reads it.
+        unfinished: bool,
     }
 
     fn fixture() -> Fixture {
@@ -2964,6 +3985,7 @@ mod tests {
             round: 0,
             run,
             space: String::new(),
+            unfinished: false,
         }
     }
 
@@ -2986,6 +4008,31 @@ mod tests {
         /// A complete turn commit that is a private image copy of the guest's disk holding
         /// `files` under `workspace/` (the microVM backend). Skipped when `mke2fs` is missing.
         fn commit_image(&mut self, files: &[(&str, &[u8])]) -> bool {
+            self.commit_image_with_links(files, &[])
+        }
+
+        /// The folder `workspace/` with `files`, and a link for each `(path, to)` of `links`.
+        fn tree(&self, files: &[(&str, &[u8])], links: &[(&str, &str)]) -> tempfile::TempDir {
+            let src = tempfile::tempdir().unwrap();
+            for (path, bytes) in files {
+                let full = src.path().join("workspace").join(path);
+                std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+                std::fs::write(full, bytes).unwrap();
+            }
+            std::fs::create_dir_all(src.path().join("workspace")).unwrap();
+            for (path, to) in links {
+                let full = src.path().join("workspace").join(path);
+                std::fs::create_dir_all(full.parent().unwrap()).unwrap();
+                std::os::unix::fs::symlink(to, full).unwrap();
+            }
+            src
+        }
+
+        fn commit_image_with_links(
+            &mut self,
+            files: &[(&str, &[u8])],
+            links: &[(&str, &str)],
+        ) -> bool {
             if std::process::Command::new("mke2fs")
                 .arg("-V")
                 .output()
@@ -2996,13 +4043,7 @@ mod tests {
                 return false;
             }
             self.round += 1;
-            let src = tempfile::tempdir().unwrap();
-            for (path, bytes) in files {
-                let full = src.path().join("workspace").join(path);
-                std::fs::create_dir_all(full.parent().unwrap()).unwrap();
-                std::fs::write(full, bytes).unwrap();
-            }
-            std::fs::create_dir_all(src.path().join("workspace")).unwrap();
+            let src = self.tree(files, links);
             let copy = self.layout.session_turn_image_path(SESSION, self.round);
             std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
             let out = std::process::Command::new("mke2fs")
@@ -3022,17 +4063,38 @@ mod tests {
             self.store
                 .record_turn_commit_pending(&self.run, SESSION, self.round, 1, &digest, &tail)
                 .unwrap();
-            self.store
-                .set_turn_commit_manifest(
-                    &self.run,
-                    self.round,
-                    &crate::turn_commit::image_token(self.round),
-                )
-                .unwrap();
-            self.store
-                .match_turn_commit_tail(&self.run, &tail, 2, &digest)
-                .unwrap();
+            self.end_step(&crate::turn_commit::image_token(self.round), &tail, &digest);
             true
+        }
+
+        /// Gives the pending commit its copy, and ends its step unless it is `unfinished`.
+        fn end_step(&self, copy: &str, tail: &str, digest: &str) {
+            self.store
+                .set_turn_commit_manifest(&self.run, self.round, copy)
+                .unwrap();
+            if !self.unfinished {
+                self.store
+                    .match_turn_commit_tail(&self.run, tail, 2, digest)
+                    .unwrap();
+            }
+        }
+
+        /// A turn commit of a real folder, as the process backend makes it.
+        fn commit_tree(&mut self, files: &[(&str, &[u8])], links: &[(&str, &str)]) {
+            self.round += 1;
+            let src = self.tree(files, links);
+            let manager =
+                ManifestManager::new(self.layout.clone(), ChunkStore::new(self.layout.clone()));
+            let manifest = manager
+                .build_from_dir(&self.space, src.path(), None)
+                .unwrap();
+            let hash = manager.commit_manifest(&manifest).unwrap();
+            let digest = "ab".repeat(32);
+            let tail = format!("{:02x}", self.round).repeat(32);
+            self.store
+                .record_turn_commit_pending(&self.run, SESSION, self.round, 1, &digest, &tail)
+                .unwrap();
+            self.end_step(&hash, &tail, &digest);
         }
 
         /// A complete turn commit whose manifest holds `files` under `workspace/`.
@@ -3092,6 +4154,9 @@ mod tests {
                 .collect()
         }
     }
+
+    mod in_line;
+    mod small;
 
     const REPORT: &[u8] =
         b"<!doctype html><html lang=\"en\"><head><title>R</title></head><body><h1>R</h1><img alt=\"c\" src=\"chart.png\"></body></html>";
@@ -3412,7 +4477,7 @@ mod tests {
     async fn an_apps_warnings_are_in_the_answer_and_the_report() {
         let (_, out) = publish_app(&app_manifest(), APP_PAGE, &[]).await;
         let answer: Value = serde_json::from_str(&out.unwrap()).unwrap();
-        assert!(answer.get("warnings").is_none(), "{answer}");
+        assert_eq!(answer["warnings"], json!([OLD_FORMAT_WARNING]), "{answer}");
 
         let mut m = app_manifest();
         for i in 0..9 {
@@ -3432,10 +4497,11 @@ mod tests {
             .as_str()
             .unwrap()
             .starts_with("action pay has askFirst false"));
-        assert!(shown[2..].iter().all(|w| w
+        assert!(shown[2..9].iter().all(|w| w
             .as_str()
             .unwrap()
             .contains("is not used by any Form or Button")));
+        assert_eq!(shown[9], OLD_FORMAT_WARNING);
         let v = f
             .store
             .page_versions_for_run(&f.run)
@@ -3443,11 +4509,38 @@ mod tests {
             .pop()
             .unwrap();
         let report: Vec<Value> = serde_json::from_str(&v.clean_report).unwrap();
-        // Two names, and eleven actions no button uses.
-        assert_eq!(report.len(), 13);
+        // Two names, eleven actions no button uses, and the older kind.
+        assert_eq!(report.len(), 14);
+        assert_eq!(report[13]["message"], OLD_FORMAT_WARNING);
         assert_eq!(report[0]["path"], "/actions/delete_row/askFirst");
         assert_eq!(report[0]["message"], shown[0]);
         assert_eq!(report[12].as_object().unwrap().len(), 2);
+    }
+
+    /// FA-R404: an app with a `page.json` is still published, and hears once, after all else, that
+    /// its format goes away.
+    #[tokio::test]
+    async fn an_old_app_is_published_with_one_warning_that_its_format_goes_away() {
+        let mut m = app_manifest();
+        m["actions"]["pay"] = json!({ "askFirst": false });
+        let (f, out) = publish_app(&m, APP_PAGE, &[]).await;
+        let answer: Value = serde_json::from_str(&out.unwrap()).unwrap();
+        assert_eq!(answer["version"], 1);
+        let shown = answer["warnings"].as_array().unwrap();
+        assert!(shown.len() > 1, "{answer}");
+        assert_eq!(shown[shown.len() - 1], OLD_FORMAT_WARNING);
+        assert_eq!(shown.iter().filter(|w| *w == OLD_FORMAT_WARNING).count(), 1);
+        let v = f
+            .store
+            .page_versions_for_run(&f.run)
+            .unwrap()
+            .pop()
+            .unwrap();
+        let report: Vec<Value> = serde_json::from_str(&v.clean_report).unwrap();
+        assert_eq!(
+            report.last().unwrap(),
+            &json!({ "path": "/format", "message": OLD_FORMAT_WARNING })
+        );
     }
 
     /// AL-R262: what wastes the width comes first, and the app is published all the same.
@@ -3595,6 +4688,7 @@ more = Card([Text("More")])
             &v.manifest_hash,
             "apps/c/page.json",
             &drawn,
+            None,
             &Default::default(),
         )
         .unwrap();
@@ -3909,6 +5003,7 @@ more = Card([Text("More")])
             hash,
             "apps/c/page.json",
             data,
+            None,
             &vam_spec::blocks::Theme::default(),
         )
     }
@@ -3956,6 +5051,7 @@ more = Card([Text("More")])
                 std::fs::write(dir.path().join(name), bytes).unwrap();
             }
             let tested = check(&AppPageRequest {
+                app: None,
                 dir: dir.path().to_string_lossy().into_owned(),
                 files: files.iter().map(|(name, _)| name.to_string()).collect(),
                 program: program.clone(),
@@ -4083,6 +5179,43 @@ more = Card([Text("More")])
 
     fn css_of(v: &StoredVersion) -> String {
         v.clean["css"].as_str().unwrap().to_string()
+    }
+
+    #[tokio::test]
+    async fn an_app_carries_its_colour_only_while_the_company_allows_it() {
+        let mut m = app_manifest();
+        m["accent"] = json!("teal");
+        let (f, out) = publish_app(&m, APP_PAGE, &[]).await;
+        let hash = hash_of(&f, &out.unwrap());
+        let drawn = |theme: &vam_spec::blocks::Theme| {
+            let path = "apps/c/page.json";
+            read_app_rendered(
+                &f.layout,
+                "sp_one",
+                &hash,
+                path,
+                &AppData::Head,
+                None,
+                theme,
+            )
+            .unwrap()
+            .clean
+        };
+        let mut theme = vam_spec::blocks::Theme::default();
+        assert_eq!(drawn(&theme)["accent"], "teal");
+        theme.accents = vec!["red".into()];
+        assert!(drawn(&theme).get("accent").is_none());
+
+        for wrong in [json!("Teal"), json!("turquoise"), json!(3)] {
+            m["accent"] = wrong;
+            let (f, out) = publish_app(&m, APP_PAGE, &[]).await;
+            let text = text_of(out);
+            assert!(text.starts_with("manifest_invalid: /accent"), "{text}");
+            assert!(f.store.page_versions_for_run(&f.run).unwrap().is_empty());
+        }
+        // A version pinned before the field had a meaning still opens.
+        let parsed = crate::app_manifest::validate(&m).unwrap();
+        assert!(parsed.accent.is_err());
     }
 
     #[tokio::test]
@@ -4287,6 +5420,7 @@ more = Card([Text("More")])
                 &hash,
                 "apps/c/page.json",
                 &data,
+                None,
                 &vam_spec::blocks::Theme::default(),
             )
         };
@@ -4390,6 +5524,7 @@ more = Card([Text("More")])
                 hash,
                 "apps/c/page.json",
                 &AppData::Call(json!({})),
+                None,
                 &theme,
             )
         };
@@ -4994,6 +6129,8 @@ more = Card([Text("More")])
                     bytes_total: 1,
                     asset_count: 0,
                     clean_report: "[]",
+                    published_by: None,
+                    made_from: None,
                 })
                 .unwrap();
         }
@@ -5069,6 +6206,8 @@ more = Card([Text("More")])
                 bytes_total: 1,
                 asset_count: 1,
                 clean_report: "[]",
+                published_by: None,
+                made_from: None,
             })
             .unwrap();
         // Files that are not page manifests are left alone.
@@ -5832,9 +6971,17 @@ more = Card([Text("More")])
         let hash = version.unwrap().unwrap().manifest_hash;
         let theme = vam_spec::blocks::Theme::default();
         let layout = node.wm.layout();
-        read_app_rendered(layout, &row.space_id, &hash, &row.path, picture, &theme)
-            .unwrap()
-            .html
+        read_app_rendered(
+            layout,
+            &row.space_id,
+            &hash,
+            &row.path,
+            picture,
+            None,
+            &theme,
+        )
+        .unwrap()
+        .html
     }
 
     /// The counter app, with these picture files as its versions.
@@ -5904,7 +7051,7 @@ more = Card([Text("More")])
         conn.execute(sql, [&page, &kept]).unwrap();
         drop(conn);
         assert_eq!(
-            node.store.newest_call_state(&page).unwrap().unwrap()["count"],
+            node.store.newest_call_state(&page, None).unwrap().unwrap()["count"],
             json!(9)
         );
         let newest = node.versions(&page).into_iter().map(|v| v.0).max().unwrap();

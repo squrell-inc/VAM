@@ -100,6 +100,10 @@ pub struct SkillsRuntime {
     tools: Vec<ToolSpec>,
     /// The skill's name (its connection, for an MCP skill) for each tool it registered.
     tool_skill: std::collections::HashMap<String, String>,
+    /// The tools of each connected service (a preloaded skill), by skill id.
+    service_tools: std::collections::BTreeMap<String, Vec<String>>,
+    /// The tools this run advertises, held-back ones included. `None` names every tool.
+    offered: Option<HashSet<String>>,
 }
 
 impl SkillsRuntime {
@@ -108,12 +112,33 @@ impl SkillsRuntime {
         self.tool_skill.get(tool_name).cloned()
     }
 
+    /// Fixes the tools this run advertises: a connected service's note then names only these.
+    pub fn set_offered(&mut self, names: &[String]) {
+        self.offered = Some(names.iter().cloned().collect());
+    }
+
     pub fn extensions_text(&self) -> String {
         self.extensions
-            .values()
-            .cloned()
+            .iter()
+            .filter_map(|(skill_id, body)| self.note_for(skill_id, body))
             .collect::<Vec<_>>()
             .join("\n\n")
+    }
+
+    /// The skill's text as the model reads it. The note of a connected service names only
+    /// offered tools, and is left out when none of its tools is offered (BA-R110, BA-R111).
+    fn note_for(&self, skill_id: &str, body: &str) -> Option<String> {
+        let (Some(offered), Some(tools)) = (&self.offered, self.service_tools.get(skill_id)) else {
+            return Some(body.to_string());
+        };
+        let denied: Vec<&String> = tools.iter().filter(|t| !offered.contains(*t)).collect();
+        if denied.is_empty() {
+            return Some(body.to_string());
+        }
+        if denied.len() == tools.len() {
+            return None;
+        }
+        Some(without_tools(body, &denied))
     }
 
     pub fn loaded_tools(&self) -> &[ToolSpec] {
@@ -154,6 +179,37 @@ impl SkillsRuntime {
     pub fn load(&mut self, skill_id: &str) -> Result<String, String> {
         load_at(self, skill_id, &skills_mount_path())
     }
+}
+
+/// Takes `denied` out of the two lists vamd writes: a broker's one line of names, and the
+/// bullet list that closes a connection's note. Other text, the vendor's included, stays.
+fn without_tools(body: &str, denied: &[&String]) -> String {
+    const BROKER_LINE: &str = "These tools are ready; call them by name: ";
+    let quoted: Vec<String> = denied.iter().map(|name| format!("`{name}`")).collect();
+    let mut lines: Vec<String> = body.lines().map(str::to_string).collect();
+    let mut at = lines.len();
+    while at > 0 && (lines[at - 1].starts_with("- `") || lines[at - 1].is_empty()) {
+        at -= 1;
+        if lines[at]
+            .strip_prefix("- ")
+            .is_some_and(|name| quoted.iter().any(|q| q == name))
+        {
+            lines.remove(at);
+        }
+    }
+    for line in &mut lines {
+        if let Some(names) = line
+            .strip_prefix(BROKER_LINE)
+            .and_then(|rest| rest.strip_suffix('.'))
+        {
+            let kept: Vec<&str> = names
+                .split(", ")
+                .filter(|name| !quoted.iter().any(|q| q == name))
+                .collect();
+            *line = format!("{BROKER_LINE}{}.", kept.join(", "));
+        }
+    }
+    lines.join("\n")
 }
 
 pub fn format_skills_catalog(entries: &[SkillCatalogEntry]) -> String {
@@ -807,18 +863,26 @@ pub fn use_app_tool_spec() -> ToolSpec {
         "type": "object",
         "properties": {
             "app": {"type": "string",
-                    "description": "The app's folder, such as apps/petty-cash, or its title. Leave out to list the apps."},
+                    "description": "The app's folder, such as apps/petty-cash, its title, or a shared app's page id from the list. Leave out to list the apps."},
             "button": {"type": "string",
                        "description": "The button to press. Leave out to read the app."},
+            "copy": {"type": "boolean",
+                     "description": "true copies a shared app's files into a new folder apps/<name>/ here, to change it. Goes with `app` alone."},
             "values": {"type": "object",
                        "description": "The button's values, named as the app lists them."},
             "query": {"type": "string",
-                      "description": "One SQL SELECT for SQLite on the app's data. Goes with `app` alone."}
+                      "description": "One SQL SELECT for SQLite on the app's data. Goes with `app` alone."},
+            "at": {"type": "object",
+                   "description": "In an app with screens: the screen whose data you want. Goes with `app`.",
+                   "properties": {"screen": {"type": "string"},
+                                  "values": {"type": "object",
+                                             "description": "The screen's values, such as a record's id."}},
+                   "required": ["screen"]}
         }
     });
     ToolSpec {
         name: USE_APP_TOOL_NAME.to_string(),
-        description: "Use an app in this workspace. When the person asks for something an app here does, use this tool and not the app's files. With nothing it lists the apps; with `app` it reads one: its buttons, the values each takes, and its data now; with `button` and `values` it presses a button. Read the app first. A press is real: it runs the app and changes its saved data, and the person may be asked to approve it. If a button takes a list, send many rows in one press. If a press fails, read the app before you press again. When the person wants a number or a list from an app's data, ask it with one SQL query in `query`: it only reads. Read the app first for its tables, and let the query count and add. When you give a number from the data, put the query at the end of your answer.".to_string(),
+        description: "Use an app in this workspace, or one shared with the person. When the person asks for something an app here does, use this tool and not the app's files. With nothing it lists the apps; with `app` (a shared app: its page id from the list) it reads one: its buttons, the values each takes, and its data now; with `button` and `values` it presses a button. A press is real: it changes the app's saved data, and the person may have to approve it. If a button takes a list, send many rows in one press. If a press fails, read the app before you press again. In an app with screens, `at` names a screen and its values, to read or press there. When the person wants a number or a list from an app's data, ask it with one SQL query in `query`: it only reads. Read the app first for its tables, and let the query count and add. With a number from the data, put the query at the end of your answer. To change a shared app, call with `app` and `copy` true: its files, not its data, come into a new folder here.".to_string(),
         input_schema_json: schema.to_string(),
         execution_provider: Some(vam_spec::v1::tool_spec::ExecutionProvider::HostExec(
             HostExecSpec {
@@ -1220,10 +1284,10 @@ fn load_at(runtime: &mut SkillsRuntime, skill_id: &str, mount: &Path) -> Result<
     if runtime.loaded_ids.contains(skill_id) {
         let dir = skill_dir_at(skill_id, mount)?;
         let body = read_skills_body(&dir)?;
-        return Ok(format!(
-            "Skill '{}' is already loaded.\n\n{}",
-            skill_id, body
-        ));
+        return Ok(match runtime.note_for(skill_id, &body) {
+            Some(note) => format!("Skill '{skill_id}' is already loaded.\n\n{note}"),
+            None => format!("Skill '{skill_id}' is already loaded."),
+        });
     }
     let dir = skill_dir_at(skill_id, mount)?;
     if skill_doc_path(&dir).is_none() {
@@ -1255,11 +1319,20 @@ fn load_at(runtime: &mut SkillsRuntime, skill_id: &str, mount: &Path) -> Result<
             .tool_skill
             .insert(tool.name.clone(), skill_name.clone());
     }
+    if manifest_is_preloaded(&dir) {
+        runtime.service_tools.insert(
+            skill_id.to_string(),
+            manifest_tools.iter().map(|t| t.name.clone()).collect(),
+        );
+    }
     runtime.tools.extend(manifest_tools);
     // Sorted so the tool list is the same whatever order skills were loaded in,
     // including after a resume (stable prompt prefix).
     runtime.tools.sort_by(|a, b| a.name.cmp(&b.name));
-    Ok(format!("Loaded skill '{}'.\n\n{}", skill_id, body))
+    Ok(match runtime.note_for(skill_id, &body) {
+        Some(note) => format!("Loaded skill '{skill_id}'.\n\n{note}"),
+        None => format!("Loaded skill '{skill_id}'."),
+    })
 }
 
 #[cfg(test)]
@@ -1407,6 +1480,54 @@ mod tests {
         assert!(body.contains("grep INDEX.md"));
         assert!(runtime.is_loaded("plain"));
         assert!(runtime.is_loaded("oracle-sql"));
+    }
+
+    #[test]
+    fn load_skill_names_only_offered_tools() {
+        let base = tempfile::tempdir().unwrap();
+        let tools = |names: &[&str]| {
+            let tools: Vec<_> = names
+                .iter()
+                .map(|n| serde_json::json!({"name": n, "description": "d"}))
+                .collect();
+            serde_json::json!({"preloaded": true, "tools": tools}).to_string()
+        };
+        // A connection, with a vendor line that looks like a list, and a broker.
+        write_skill(
+            base.path(),
+            "mcp-box",
+            "# mcp-box\n\n- `box__pay` is the vendor's text.\nEnd.\n\n- `box__get`\n- `box__pay`\n",
+            &tools(&["box__get", "box__pay"]),
+        );
+        write_skill(
+            base.path(),
+            "hosted-echo",
+            "# hosted-echo\n\nThese tools are ready; call them by name: `echo_ping`, `echo_read`.\n",
+            &tools(&["echo_ping", "echo_read"]),
+        );
+        write_skill(
+            base.path(),
+            "mcp-crm",
+            "# mcp-crm\n\n- `crm__read`\n",
+            &tools(&["crm__read"]),
+        );
+        let mut runtime = SkillsRuntime::default();
+        runtime.preload_with_mount(base.path());
+        runtime.set_offered(&["box__get".to_string(), "echo_read".to_string()]);
+
+        let mut load = |id: &str| runtime.load_with_mount(id, base.path()).unwrap();
+        let box_note = load("mcp-box");
+        assert!(box_note.contains("- `box__get`"), "{box_note}");
+        assert!(box_note.contains("- `box__pay` is the vendor's text."));
+        assert!(!box_note.lines().any(|l| l == "- `box__pay`"), "{box_note}");
+        let echo = load("hosted-echo");
+        assert!(echo.ends_with("call them by name: `echo_read`."), "{echo}");
+        assert_eq!(load("mcp-crm"), "Skill 'mcp-crm' is already loaded.");
+        let text = runtime.extensions_text();
+        assert!(
+            !text.contains("crm") && !text.contains("echo_ping"),
+            "{text}"
+        );
     }
 
     #[test]
@@ -1805,7 +1926,7 @@ mod tests {
         ] {
             let mut tools = vec![spec.clone()];
             tools.extend(crate::memory::tool_spec(kinds));
-            crate::tool_words::settle(&mut tools, &agents, &[]);
+            crate::tool_words::settle(&mut tools, &agents, &[], &[]);
             assert_eq!(
                 tools[0].description.contains("find others with memory"),
                 shown,
@@ -1950,8 +2071,8 @@ mod tests {
     #[test]
     fn use_app_schema_and_description() {
         use vam_spec::validation::Validate;
-        // UA-R40, UA-R98: what the description says, within 1,000 characters. UA-R19, UA-R80: four
-        // arguments.
+        // UA-R40, UA-R98: what the description says, within 1,000 characters. UA-R19, UA-R80,
+        // FA-R396 and TA-R130: six arguments.
         let spec = use_app_tool_spec();
         assert_eq!(spec.name, USE_APP_TOOL_NAME);
         assert!(matches!(
@@ -1970,6 +2091,10 @@ mod tests {
             "Read the app first",
             "A press is real",
             "send many rows in one press",
+            "`at` names a screen and its values",
+            "shared with the person",
+            "its page id from the list",
+            "To change a shared app, call with `app` and `copy` true",
         ] {
             assert!(spec.description.contains(says), "{says}");
         }
@@ -1984,6 +2109,13 @@ mod tests {
         .is_ok());
         assert!(check(serde_json::json!({"app": "apps/x", "query": "SELECT 1"})).is_ok());
         assert!(check(serde_json::json!({"app": "apps/x", "query": 1})).is_err());
+        assert!(check(
+            serde_json::json!({"app": "apps/x", "at": {"screen": "p", "values": {"id": 1}}})
+        )
+        .is_ok());
+        assert!(check(serde_json::json!({"app": "apps/x", "at": {"values": {}}})).is_err());
+        assert!(check(serde_json::json!({"app": "pg_1", "copy": true})).is_ok());
+        assert!(check(serde_json::json!({"app": "pg_1", "copy": "yes"})).is_err());
         let boot = boot_candidate_tools(&[], "", false);
         assert!(boot.iter().any(|t| t.name == USE_APP_TOOL_NAME));
     }
@@ -2143,7 +2275,8 @@ mod tests {
         assert!(first.contains("Load the `vam-pages` skill"));
         for rule in [
             "Save the file in one step and publish in the next.",
-            "`path` is the HTML file of a document or deck (the images and fonts it names go along), a card's `page.blocks`, or an app's `page.json` (its page, handler and files go along).",
+            "`path` is the HTML file of a document or deck (the images and fonts it names go along), a card's `page.blocks`, or an app's `page.json` (its page, handler and files go along) or `apps/<name>/app.blocks` (the files of its folder go along, also `screens/`, `parts/`, `queries/`, `actions/` and `logic/*.js`, 100 files at most, without `data/`).",
+            "To change tables, add a `changes/` file (new column last); published ones can't change.",
             "`title` is 1 to 120 characters",
             "`size` is columns by rows on the dashboard, for a card or an app",
             "`refresh` is a note, up to 1000 characters",

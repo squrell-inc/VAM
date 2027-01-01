@@ -606,6 +606,8 @@ async fn an_app_key_reads_its_own_app_and_is_refused_everywhere_else() {
         ("DELETE", "/v1/pages/pg_x".into()),
         // AP-R48 default deny: the call route has no allowlist row either.
         ("POST", "/v1/pages/pg_x/calls".into()),
+        // FA-R150: nor has the route of an open.
+        ("POST", "/v1/pages/pg_x/open".into()),
         // OA-R7: the outside-action start route has no allowlist row either.
         ("POST", "/v1/pages/pg_x/actions/mark_done/start".into()),
         // AP-R39 to AP-R44: the template routes have no allowlist row either.
@@ -1729,6 +1731,8 @@ fn space_with_apps(w: &World, app: &str, names: &[&str]) -> (String, Vec<String>
                 bytes_total: stored.bytes_total,
                 asset_count: stored.asset_count,
                 clean_report: "[]",
+                published_by: None,
+                made_from: None,
             })
             .unwrap();
         pages.push(row.page_id);

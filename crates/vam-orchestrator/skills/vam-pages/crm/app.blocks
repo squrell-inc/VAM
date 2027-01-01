@@ -1,0 +1,2 @@
+root = Page("CRM", [menu, Back(), screen])
+menu = Nav([people, deals], icons: {people: "users", deals: "briefcase"})

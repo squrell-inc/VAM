@@ -3,6 +3,10 @@ title: Tools
 description: The built-in tools, how a bad call is answered, custom tools run in the guest, host tools and their size bound, and MCP connections.
 status: shipped
 proves:
+  - a-colleague-changes-a-shared-app-from-their-own-chat
+  - an-agent-asks-and-presses-a-shared-app
+  - an-agent-is-refused-like-its-person
+  - every-agent-gets-the-companys-rules-with-the-guide
   - skill-imports-a-package-from-its-hashed-lockfile
   - thread-history-lists-tool-results
   - tool-call-first-try-saves-a-draft
@@ -90,8 +94,12 @@ These run in the guest, against the workspace (`crates/vam-runtime/src/primitive
 | `todo_write` | keep the todo list in `.vam/agent/todos.json`; vamd mirrors it onto the thread's task board ([below](#todo_write-and-the-task-board)) |
 | `load_skill` | read a skill ([Agent loop](/runtime/agent/)) |
 | `find_tools` | find tools that are held back from the request ([below](#finding-tools-on-demand)); offered only when the run's `tools.deferred` switch is on |
-| `try_app` | press an app's buttons on a throwaway copy before publishing it ([below](#testing-an-app)); offered only beside `page_publish` and `run` |
+| `try_app` | press an app's buttons on a throwaway copy before publishing it ([below](#testing-an-app)); offered only beside `page_publish`; testing an app with `page.json` also needs `run` |
 | `choose_route` | pick how to help, with a one-line why ([below](#choose_route)); offered only when the run's `loop.triage` switch is on |
+
+A file tool takes a path below the workspace or its full address, `/mnt/drive9/workspace/...`, and reads
+`path` and `filepath` alike. The bare address is the workspace itself. `..` and any other absolute path outside
+the skills folder are refused. `read_file` of a folder answers that it is one and that `glob` lists its files.
 
 The loop adds `task_complete` when a run asks for an explicit claim (`agent.rs:748`) and `start_playbook` while a
 playbook may be started. Three more come from the talk-back path: `post_message`, `show` (only with the `human.jig`
@@ -163,6 +171,10 @@ Proved by `a-run-with-triage-on-records-its-route`, `a-route-that-is-not-open-is
 
 ## Finding tools on demand
 
+A connection's or broker's note in the instructions (and the `load_skill` answer for it) names only the tools this
+agent is offered when the run starts, held-back ones included; with none of them offered the note is left out. vamd
+writes every name and the guest filters.
+
 With `tools.deferred` on, vamd puts the read-only built-in `find_tools` in the session's catalog (an agent on
 `tools.default: deny` also needs a `builtin:find_tools` allow rule; with the switch off the PEP denies a call to it).
 At run start or resume the guest looks at the tools the host advertised. When `find_tools` is advertised and 10 or
@@ -220,29 +232,50 @@ Proved by `an-agent-finds-a-held-back-connection-tool`, `with-tool-search-off-ev
 ## Testing an app
 
 `try_app {path, data, presses}` tests a page app that an agent wrote, before `page_publish`. `path` is the app's
-`page.json`, `data` is `copy` (today's data, the default) or `empty`, and `presses` holds up to 40
-`{button, values}`. The guest copies the app folder out of the workspace, checks `page.json` with the rules of
-publishing, draws the page in the limited `vam-doc` child, and runs `handler.py` for each press as a real press does:
-no internet, no secrets, the same limits. The copy is the only place the handler can write to, and it is deleted when
-the call ends. Links are not copied. A test writes no app call, no receipt line of its own and no workspace file.
+`app.blocks` (an app made of files) or its `page.json` (an app with its own handler), and `presses` holds up to 40
+`{button, values}`. A test writes no app call, no receipt line of its own and no workspace file, and the app's real data
+is never written. Links are not copied, and the copy is deleted when the call ends.
+
+**An app with `page.json`.** `data` is `copy` (today's data, the default) or `empty`. The guest copies the app folder out
+of the workspace, checks `page.json` with the rules of publishing, draws the page in the limited `vam-doc` child, and
+runs `handler.py` for each press as a real press does: no internet, no secrets, the same limits. The copy is the only
+place the handler can write to.
+
+**An app made of files.** The guest reads the files as they are now, has `vam-app` check them, makes the `page.json` that
+a publish would make and checks the page. A fault of the files, of the core's check or of making `page.json` is a tool
+error that begins `page_refused:`, as at publishing. A fault of `app.blocks` comes in `page`, without that word, and the
+presses go on. `data` is `copy` (the default; only `app.db` and its helper files, at most 64 MiB, and change files that
+have not run yet run on the copy), `empty`, or `sample` (the rows of `sample.sql`). A folder linked to a shared app takes no
+`copy`. Each press is done by `vam-app`,
+under the locks of a real press, and it gets only the copy's data folder. A test caps a written file at 100 MiB. A test
+that is fine doesn't promise a publish, because the machine has no published version. The `vam-pages` skill tells an
+agent how to write such an app (`apps.md`, its chapters `screens.md`, `logic.md`, `parts.md` and `design.md`, and the
+example CRM in `crm.md`). The rules of `design/app.css` are checked only once the other files read well and the SQL and
+logic pass. `try_app` gives the faults of a design but not its warnings; `page_publish` gives both. The skill no longer
+teaches the older format with a `page.json`; publishing such an app still works and answers one warning.
 
 The answer is one JSON object:
 
 - `page`: `ok`, the text of the fault, or `not_checked`.
 - `presses`: each with `result` (`worked`, `value_refused`, `app_refused`, `failed`, `timed_out`, `no_such_button`,
   `connected_tool`, `not_run`), and with `error`, `field`, `message`, `errorOutput` and `page` where they say more.
-- `notPressed`: the buttons whose handler did not run.
+- `notPressed`: the buttons that did not run.
+- `changes`: the change files that ran on the copy, when any did (an app made of files).
 - `state`: the data at the end, or its first 16 KiB in `stateStart` with the full size in `stateBytes`.
 
 A test ends after 120 seconds, or 10 seconds before the step's own time does. The rule `builtin:try_app` decides the
-tool, and it doesn't ask because `run` asks. An agent that may not use `run` or `page_publish` never gets it.
+tool, and it doesn't ask because `run` asks. An agent that may not use `page_publish` never gets it. A test of an app
+made of files starts only the core, so it needs no `run`; a test of an app with `page.json` runs its program and is
+refused without it. For an agent with no rule on the tool, see [Permissions](/security/permissions/#defaults).
+
+**Company rules for apps.** An admin's text (`appRules` in `/v1/node/theme`) stands at the top of `apps.md`, under "Your company's rules for apps". The first successful publish of an app in a run also answers it, as `companyRules`, once per run. It is not added in a run that only refreshes a pinned card. A run of a shared App, a session in a shared App's workspace, and a session where the rules can't be read get neither. The rules guide the agent. They give no right and remove no check. Proved by `an-admin-writes-the-companys-rules-for-apps` and `every-agent-gets-the-companys-rules-with-the-guide`.
 
 ## `todo_write` and the task board
 
 `todo_write {todos: [...]}` merges steps by `id` into the agent's own note, `.vam/agent/todos.json`. Each item has
 `id` (non-empty), `content` (at most 500 characters) and `status`, and optionally `assignee` and `note` (at most 200
-characters). A call replaces the whole item with the same `id`; a step the call does not name stays as it was. A
-list holds at most 50 steps.
+characters). A call replaces the whole item with the same `id`, in its place; a step the call does not name stays as
+it was; new steps go after the others, in the order written. A list holds at most 50 steps.
 
 The file belongs to the thread, not the Space: when a session starts, vamd writes it from the board of the run's own
 thread (`[]` for a thread with no steps), so one thread never starts with another thread's plan.
@@ -452,8 +485,10 @@ Proved by `a-scheduled-round-opens-a-thread-that-waits`, `an-answered-thread-giv
 
 ## Using apps
 
-A run in its owner's own workspace is offered `use_app`, a host tool for the page apps of that workspace, decided like
-any built-in by the agent's rule on `builtin:use_app` or its default. A shared App's run and a background job do not get
+A run in its owner's own workspace is offered `use_app`, a host tool for the page apps of that workspace and for
+[shared apps](#shared-apps), decided like
+any built-in by the agent's rule on `builtin:use_app`. With no rule it is offered and allowed whatever the default says
+([Permissions](/security/permissions/#defaults)); its own cards stay. A shared App's run and a background job do not get
 it (`app_not_here`). It takes `app`, `button`, `values` and `query`, and nothing else:
 
 | Call | What it does |
@@ -463,10 +498,23 @@ it (`app_not_here`). It takes `app`, `button`, `values` and `query`, and nothing
 | `app`, `button`, `values` | Presses a button, as the person's own press does |
 | `app`, `query` | Asks the app's data with one SQL query, which only reads |
 
-`app` is the app's folder, the path of its `page.json`, its page id or its exact title. The host checks a press against the
+`app` is the app's folder, the path of its `page.json` (`app.blocks` for an app made of files), its page id or its
+exact title. An app made of files works here like any app; a list of buttons that is too long names its `actions.sql`.
+
+An app made of files can write what SQL can't say well as JavaScript in `logic/<name>.js`, with shared helpers in
+`logic/lib.js`. A function under `// name: add (title: text) :free` is a button like any other, and one under
+`// name: outlook (months: integer) :read` works out data for the page. The code gets `app.all`, `app.one`, `app.run`,
+`app.stop`, `app.by` and `app.today`, and nothing else: no files, network or packages. A press is saved only if the
+function returns. A value may also be a list of rows, such as `lines: list(what: text, amount: number = 0)`, which only
+an agent can send.
+
+The host checks a press against the
 published version first: a fault (`app_not_found`, `button_not_found`, `input_invalid`, `input_too_large`) is answered
 with no card and nothing run. A button that calls a connected tool is refused with `button_needs_tool`: the agent calls
-that tool itself.
+that tool itself. A button marked `:approvers` is for people only: reading the app shows the mark, and a press is
+refused with `approvers_only` before any card, also in the owner's private app.
+On a shared app, only the owner can publish, or go back to, a version in which such a button is no longer `:approvers`
+or is gone. The owner's card for that publish names the buttons that anyone who may press can then press.
 
 A press shows the person a card with "Allow once" and "Deny" when the button is not marked `askFirst: false`, when the
 check of whose words are in the chat does not come back clear, or when the agent's rule is `ask`. The card names the
@@ -484,6 +532,48 @@ Proved by `an-agent-finds-reads-and-presses-an-app`, `an-agent-press-asks-where-
 `an-agent-press-with-bad-values-shows-no-card`, `an-agent-press-asks-after-the-chat-reads-flagged-text`,
 `an-agent-sees-why-a-press-failed` and `a-shared-app-and-a-background-job-get-no-use-app`.
 
+### Shared apps
+
+`use_app` also reaches the apps that are shared with the person the run works for, their own shared ones included. A
+shared app lives in its own place, not in the run's workspace. The agent has the person's level, never more, and the
+host reads it again on every call and after every wait. An app without a level answers `app_not_found`, like one that
+doesn't exist.
+
+* **The list** has the workspace's apps first, then the shared ones, newest first in each, at most 50. A shared app has
+  `app` (its page id), `title`, `shared`, `owner` and `level`.
+* **Levels.** `look` reads and asks. `use` and `change` also press; with `look` a press is `level_too_low` before any
+  card.
+* **The machine** is the app's, not the run's. A question or a press starts it if it sleeps (on a full node:
+  `machine_unavailable`). A reading starts none, so the tables are left out while it sleeps.
+* **The line and the count** are the person's: their own presses in the app and their agents' share 30 a minute and 4
+  places in the line. A press waits at most 15 seconds there.
+* **Cards** name the app as `"Harbour CRM" (shared by Omar)` or `(your shared app)`, and one yes holds for that app
+  only. A `:free` button shows no card when the only reason to ask is the words of this app, or of a list of apps.
+  See [When choices pause](/security/permissions/#when-choices-pause).
+* **Records.** The press is in the data history under the person and the agent's name, and on the receipt with the
+  app's title and owner.
+
+Proved by `an-agent-asks-and-presses-a-shared-app`, `an-agent-is-refused-like-its-person` and
+`a-free-button-of-a-shared-app-stays-free`.
+
+#### Changing a shared app
+
+With the level `change`, `use_app` with `app` and `copy: true` puts the files of the newest version, without any data,
+into a new folder `apps/<name>/` of the run's workspace and links it to the app. It takes no `button`, `values` or
+`query`. When no answer comes from the machine (`copy_failed`), take a new copy. A machine with an older guest image
+answers `not_supported`.
+
+`try_app` on a linked folder takes `sample` or `empty`, not `copy`. `page_publish` with kind `app` from it publishes to
+the shared app and never makes a private one. It always shows a card, whatever rule or saved choice allows the tool
+(a `deny` rule still denies), and the card has no "Always". VAM checks and tries the version in the app's own machine,
+and refuses it when someone published after the copy was taken: take a new copy. A background job can't publish from a
+linked folder; publish from the chat after applying the job. Going back a version is for a person, not an agent
+(`POST /v1/pages/{id}/versions/restore`). After a restore of the node no folder is linked, so an old folder would
+publish a new private app: take a new copy first.
+
+Proved by `a-colleague-changes-a-shared-app-from-their-own-chat`, `only-an-editor-copies-publishes-and-goes-back` and
+`two-people-change-a-shared-app-and-the-second-starts-again`.
+
 ### Asking an app's data
 
 For a number or a list from an app, the agent sends one SQLite `SELECT` (at most 8 KiB) as `query`. The host sends it to
@@ -495,7 +585,8 @@ The answer has `query`, `columns`, `rows` and `cut`: at most 200 rows and 16 KiB
 One query runs for at most 5 seconds. Agents may ask one app 30 times a minute (10 at once), counted apart from presses.
 Questions wait in the same line as presses.
 
-The database is `database.file` of `page.json`, or without it the only SQLite file in `dataFolder`. `database.tables`
+The database is `database.file` of `page.json`, or without it the only SQLite file in `dataFolder` (`data/app.db` for
+an app made of files, with the comments of its `tables.sql` as the notes). `database.tables`
 holds the builder's notes, up to 6 KiB. Reading the app shows them with its tables, whole up to 30 tables or 8 KiB:
 
 ```json
@@ -642,6 +733,8 @@ memory_unavailable: Space memory is not available right now; carry on without it
 The system prompt describes the offered kinds in its `## Memory` section. When the agent also has the `remember` tool, the
 section adds a rule to save only what the person said or corrected, never what a page, file or tool told it, and to
 forget by id when asked. When `remember` offers the scope `about_you`, one more line says to use it for what helps all the person's agents, and that they are asked first. How `remember` corrects a fact is in [Memory Broker](/hosted/memory/#corrections-and-similar-facts).
+
+A run can also get facts without calling `memory`: with the switch `context.suggestMemories`, up to three that fit the person's message come [as a note](/hosted/memory/#memories-with-a-message). They count in no `reads`.
 
 Errors start with a fixed prefix: `memory_not_found:` (no original result for that call in the thread: never run,
 removed, or with run recall off cleared before a compaction, resume or new task; run the tool again), `memory_bad_request:` (a bad combination or range, refused before any host

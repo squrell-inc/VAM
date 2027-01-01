@@ -133,6 +133,8 @@ fn publish(store: &SqliteWorkflowStore, layout: &Drive9Layout, space: &str, app:
             bytes_total: stored.bytes_total,
             asset_count: stored.asset_count,
             clean_report: "[]",
+            published_by: None,
+            made_from: None,
         })
         .unwrap()
         .page_id
@@ -191,7 +193,7 @@ fn write(path: &Path, text: &str) {
     std::fs::write(path, text).unwrap();
 }
 
-/// The name in `cache/files/` of a file with one piece.
+/// The name in `cache/files_v2/` of a file with one piece.
 fn cached(layout: &Drive9Layout, text: &str) -> PathBuf {
     let name = sha256_hex(sha256_hex(text.as_bytes()).as_bytes());
     layout.cached_files_dir().join(name)
@@ -486,8 +488,11 @@ fn a_killed_pass_removes_nothing_that_is_used() {
         runs.into_iter().map(|r| r.join().unwrap()).max().unwrap()
     });
 
+    // This node has no dead place of a deleted app, so that step is never reached here; it is
+    // watched in `cleanup/moved/tests.rs`.
     let mut rounds: Vec<(String, Option<Duration>)> = Step::ALL
         .iter()
+        .filter(|step| **step != Step::PlaceRemoved)
         .map(|step| (format!("{step:?}"), None))
         .collect();
     let mut waits = seed;

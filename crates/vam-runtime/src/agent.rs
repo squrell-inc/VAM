@@ -102,6 +102,8 @@ async fn run_react_loop(
     let review_brief = crate::review::brief_from_inputs(inputs);
     // The agents `delegate_run` offers this task (a hint in its schema; the host decides).
     crate::skills::set_delegate_agents(crate::skills::delegate_agents_from_inputs(inputs));
+    // The tools this run has only for apps; their texts say so (FA-R131).
+    crate::tool_words::set_app_tools_only(crate::tool_words::app_tools_only_from_inputs(inputs));
     // Whether this task may ask its person for a secret or an account (CH-R100).
     let chores = crate::outbox::chores_from_inputs(inputs, harness.human.propose_change);
     crate::outbox::set_chores(chores);
@@ -172,6 +174,8 @@ async fn run_react_loop(
         }
     };
     let allowed_names = crate::try_app::allowed_for(allowed_names);
+    // BA-R110: a connected service's note names only these, held-back ones included.
+    skills_runtime.set_offered(&allowed_names);
     // HH-R63: read_file tells a run with no view_page why an image shows only its size.
     crate::primitives::set_view_page_offered(
         allowed_names
@@ -1709,7 +1713,14 @@ async fn run_react_loop(
                     let remaining = budget.remaining();
                     let lease_urn = lease.lease_id.as_ref().map(|id| id.urn.as_str());
                     let agent_name = crate::instruction::agent_name(inputs);
-                    let test = crate::try_app::run(&args_struct, &agent_name, lease_urn, remaining);
+                    let person = crate::instruction::run_person(inputs);
+                    let test = crate::try_app::run(
+                        &args_struct,
+                        &agent_name,
+                        &person,
+                        lease_urn,
+                        remaining,
+                    );
                     let tested = match budget.guest_step(test).await {
                         Ok(tested) => tested,
                         Err(_) => {
@@ -4759,6 +4770,7 @@ pub(crate) fn filter_tools_by_advertised(
         &mut tools,
         &skills::current_delegate_agents(),
         &skills::current_mentioned_people(),
+        &crate::tool_words::current_app_tools_only(),
     );
     tools
 }

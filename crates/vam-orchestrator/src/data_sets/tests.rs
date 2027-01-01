@@ -219,6 +219,8 @@ pub(crate) fn publish_app(
             bytes_total: stored.bytes_total,
             asset_count: stored.asset_count,
             clean_report: "[]",
+            published_by: None,
+            made_from: None,
         })
         .unwrap()
         .page_id
@@ -239,7 +241,8 @@ pub(crate) fn add_version(layout: &Drive9Layout, id: &str, files: &Files) {
 }
 
 pub(crate) fn page_json(data_folder: Option<&str>) -> String {
-    let mut page = serde_json::json!({"v": 1, "format": "blocks/1", "page": "page.blocks"});
+    let mut page = serde_json::json!({"v": 1, "format": "blocks/1", "page": "page.blocks",
+        "handler": {"command": ["node", "main.ts"]}, "actions": {"add": {}}});
     if let Some(folder) = data_folder {
         page["dataFolder"] = folder.into();
     }
@@ -346,7 +349,7 @@ fn the_table_is_added_to_an_old_database_and_nothing_else_changes() {
     let conn = store.connection.lock().unwrap();
     let add = |id: &str, page: &str| {
         conn.execute(
-            "INSERT INTO data_sets VALUES (?1, ?2, 'o', 's', 'f', 'safe', NULL, 1, 1)",
+            "INSERT INTO data_sets VALUES (?1, ?2, 'o', 's', 'f', 'safe', NULL, 1, 1, 1)",
             [id, page],
         )
     };

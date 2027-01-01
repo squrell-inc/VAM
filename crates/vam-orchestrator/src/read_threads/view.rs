@@ -693,20 +693,7 @@ fn typed_prompt<'a>(prompt: &'a str, mention_ids: &[String]) -> &'a str {
             None => return "",
         }
     }
-    match text.rsplit_once("\n\n") {
-        Some((head, lines))
-            if !lines.is_empty()
-                && lines.lines().all(|line| {
-                    matches!(
-                        crate::mentions::host_line_ids(line).as_slice(),
-                        [id] if mention_ids.contains(id)
-                    )
-                }) =>
-        {
-            head
-        }
-        _ => text,
-    }
+    crate::own_words::without_tag_lines(text, mention_ids)
 }
 
 /// Cuts a user record into the delivered messages the guest joined (a blank line between, as

@@ -222,6 +222,9 @@ VAM `e2e/scenarios/` (process). The app is the small petty cash app of UA2, with
 | 2026-12-25 | UA-R93 | A | build | #544 | `vamd`'s log printed every tool call with its arguments and the start of every tool answer. For `use_app` it now leaves out the query and the answer. As before, the log prints the agent's own final reply, which may repeat both. |
 | 2026-12-25 | UA-R99 | A | build | #544 | `vam-ask` is 1,700,416 bytes. `package.sh` refuses to pack a node bundle without `--ask`, so a release can't leave it out by mistake; `vam node init` still takes a bundle without it. The row of `vam node check` is `app questions`. |
 | 2026-12-25 | UA-R83, UA-R86, UA-R90 | A | build, after the review | #544 | A line end in the query shows as "⏎" on the card, because an SQL comment ends with its line. An app folder that is a link is not followed. An app with no `dataFolder` is not told to press a button, which would not make a database, but to read the app. A journal whose first byte is zero holds nothing to undo (SQLite's own rule), so it needs no copy. |
+| 2026-12-29 | UA-R98 | A | coordinator 2026-12-29 12:03Z | | Its text for `apps.md` now stands in `old-apps.md`. What holds for small apps too is also in the new `apps.md` (FA-R104, FA-R105, `full-apps/4-agents-test-and-use.md`) |
+| 2026-12-29 | UA-R83 | B | coordinator 2026-12-29 12:18Z | | A default `ask` no longer shows a card for a question; a rule that names `use_app` still does (FA-R127) |
+| 2026-12-31 | UA-R82, UA-R84, UA-R85 | B | coordinator for Roshan | | A question of a shared app runs in the app's place, may start its machine, and waits in its line (team-apps TA-R104, TA-R108) |
 
 ## Questions to the owner
 

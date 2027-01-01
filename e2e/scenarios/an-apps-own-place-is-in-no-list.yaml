@@ -1,0 +1,83 @@
+# Proves: TA-R14, TA-R21
+id: an-apps-own-place-is-in-no-list
+title: An app's own place is in no list
+description: >
+  A member shares their app and presses it in its own place. Their workspaces, sessions and me are as before the move, and the app has no workspace and is not listed under the old one.
+tags: [workspace, apps]
+needs: process
+status: active
+given:
+  - org-admin
+  - agent-that-builds-apps
+  - org-member
+  - { piece: org-member, as: colleague }
+when:
+  - chat: { text: "e2e-step:build Write the snack app", as: org-member }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish Publish it", as: org-member, thread: continue }
+  - expect: { run: succeeded }
+  - identity-request: { as: org-member, credential: key, path: "/v1/pages?kind=app", status: 200, remember: { field: pages.0.pageId, as: pg }, fields: { pages.0.kind: app, pages.0.title: Snack money } }
+  - identity-request: { as: org-member, credential: key, path: "/v1/pages?kind=app", status: 200, remember: { field: pages.0.spaceId, as: sp } }
+  - identity-request: { as: org-member, credential: key, method: put, path: "/v1/me/primary-agent", status: 200, body: { agentUrn: "{{urn:agent-that-builds-apps}}" } }
+  - identity-request: { as: org-member, credential: key, path: "/v1/spaces", status: 200, fields: { spaces.0.spaceId: "{{sp}}", spaces.1: { absent: true } } }
+  - identity-request: { as: org-member, credential: key, path: "/v1/me", status: 200, fields: { primaryAgent.spaceId: "{{sp}}" } }
+  - identity-request: { as: org-member, credential: key, method: put, path: "/v1/pages/{{pg}}/audience", status: 200, body: { audience: users, people: [{ userId: "{colleague.userId}", level: use }] }, fields: { audience: users } }
+  - identity-request: { as: org-member, credential: key, path: "/v1/pages/{{pg}}", status: 200, fields: { page.spaceId: { absent: true } } }
+  - identity-request: { as: org-member, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: k1, body: { action: add, input: { title: Tea, cost: "10" } }, fields: { status: ok, durable: true } }
+then:
+  - place-of-app: { page: "{{pg}}", as: place }
+  - identity-request: { as: org-member, credential: key, path: "/v1/spaces", status: 200, fields: { spaces.0.spaceId: "{{sp}}", spaces.1: { absent: true } } }
+  - identity-request: { as: org-member, credential: key, path: "/v1/me", status: 200, fields: { primaryAgent.spaceId: "{{sp}}" } }
+  - identity-request: { as: org-member, credential: key, path: "/v1/sessions", status: 200, fields: { "sessions.workspaceId={{place}}": { absent: true } } }
+  - identity-request: { as: org-member, credential: key, path: "/v1/pages", status: 200, fields: { pages.0.pageId: "{{pg}}", pages.0.spaceId: { absent: true }, pages.0.path: { present: true }, pages.1: { absent: true } } }
+  - identity-request: { as: org-member, credential: key, path: "/v1/pages?spaceId={{sp}}", status: 200, fields: { pages.0: { absent: true } } }
+guards:
+  - vam:crates/vam-orchestrator/src/spaces.rs
+  - vam:crates/vam-orchestrator/src/api/pages.rs
+  - vam:crates/vam-orchestrator/src/api/mod.rs
+  - vam:crates/vam-orchestrator/src/primary_agent.rs
+mock:
+  - when: { step: build, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/snacks/app.blocks
+          content: |
+            root = Page("Snack money", [Text(data.total.line), Table(data.items, [Col("What", item.title), Col("Cost", item.cost)], empty: "No snacks yet"), Form("add", [Input("title", "What", required: true), Number("cost", "Cost", required: true)])])
+      alsoToolCalls:
+        - name: write_file
+          args:
+            path: apps/snacks/queries.sql
+            content: |
+              -- name: items :many
+              select id, title, cost from snack order by id;
+
+              -- name: total :one
+              select 'Total: ' || coalesce(sum(cost), 0) || ' rupees' as line from snack;
+        - name: write_file
+          args:
+            path: apps/snacks/actions.sql
+            content: |
+              -- name: add (title: text, cost: integer = 1) :free "Added {title}"
+              -- Adds one thing to the list
+              insert into snack (title, cost) values (:title, :cost);
+
+              -- name: remove (id: integer) :ask "Removed item {id}"
+              delete from snack where id = :id;
+        - name: write_file
+          args:
+            path: apps/snacks/tables.sql
+            content: |
+              -- one row per thing bought
+              create table snack (
+                id INTEGER primary key,
+                title TEXT not null,
+                cost INTEGER not null check (cost > 0) -- whole rupees
+              );
+  - when: { step: publish, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/snacks/app.blocks, kind: app, title: Snack money } } }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }

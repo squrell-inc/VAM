@@ -12,7 +12,7 @@
   const W = window;
   const D = W.document;
   const { Element, Node, Document, Event, EventTarget, FormData, TextEncoder, ResizeObserver, JSON, Math, Array, Object, Map, WeakMap, Number, Date,
-    Set, String, HTMLTableCellElement, HTMLInputElement, HTMLTextAreaElement, HTMLSelectElement, HTMLElement, HTMLDialogElement, DOMTokenList,
+    Set, WeakSet, String, HTMLTableCellElement, HTMLInputElement, HTMLTextAreaElement, HTMLSelectElement, HTMLElement, HTMLDialogElement, HTMLFormElement, DOMTokenList,
     DOMParser } = W;
   const PARENT = W.parent;
   const setTimer = W.setTimeout.bind(W);
@@ -59,10 +59,13 @@
   const showPopover = HTMLElement.prototype.showPopover ? uncurry(HTMLElement.prototype.showPopover) : null;
   const showModal = HTMLDialogElement ? uncurry(HTMLDialogElement.prototype.showModal) : null;
   const closeModal = HTMLDialogElement ? uncurry(HTMLDialogElement.prototype.close) : null;
+  const reportValidity = uncurry(HTMLFormElement.prototype.reportValidity);
   const visible = Element.prototype.checkVisibility ? uncurry(Element.prototype.checkVisibility) : (el) => rect(el).height > 0;
   const matches = uncurry(Element.prototype.matches);
   const contains = uncurry(Node.prototype.contains);
   const before = get(Element.prototype, 'previousElementSibling');
+  const newElement = uncurry(Document.prototype.createElement);
+  const copyOf = uncurry(Node.prototype.cloneNode);
   const parser = new DOMParser();
   const parseHtml = uncurry(DOMParser.prototype.parseFromString);
   const dQsa = uncurry(Document.prototype.querySelectorAll);
@@ -93,6 +96,14 @@
   const setAreaValue = set(HTMLTextAreaElement.prototype, 'value');
   const selectValue = get(HTMLSelectElement.prototype, 'value');
   const setSelectValue = set(HTMLSelectElement.prototype, 'value');
+  const optionValue = get(W.HTMLOptionElement.prototype, 'value');
+  const optionDrawn = get(W.HTMLOptionElement.prototype, 'defaultSelected');
+  const inputType = get(HTMLInputElement.prototype, 'type');
+  const inputDrawn = get(HTMLInputElement.prototype, 'defaultValue');
+  const checkedDrawn = get(HTMLInputElement.prototype, 'defaultChecked');
+  const areaDrawn = get(HTMLTextAreaElement.prototype, 'defaultValue');
+  const caretOf = (proto) => [get(proto, 'selectionStart'), get(proto, 'selectionEnd'), uncurry(proto.setSelectionRange)];
+  const carets = { input: caretOf(HTMLInputElement.prototype), textarea: caretOf(HTMLTextAreaElement.prototype) };
 
   const MIN_HEIGHT = 40;
   const MAX_HEIGHT = 20000;
@@ -110,6 +121,7 @@
   const ASK_INTERVAL = 1100; // 1 per second; a little more, so the app never counts two as too fast
   const ACTION_TIMEOUT = 30000;
   const LAUNCH_TIME = 1000;
+  const OPENING_TIME = 2000;
   const HASH = /^[0-9a-f]{64}$/;
 
   const view = { mode: 'fixed', readOnly: false, screen: null, inited: false, menu: false };
@@ -161,6 +173,19 @@
 
   /* The app marks the first document of an app, and its style plays the launch while the mark is there (AL-R250) */
   const endLaunch = () => rmAttr(root, 'data-vam-launch');
+
+  /* A new screen of an app, the first one too, is marked for its opening (FA-R386). Not a widget, and not what is
+     shown in auto mode: documents, decks and cards. */
+  let openingTimer = 0;
+  const endOpening = () => {
+    clearTimer(openingTimer);
+    rmAttr(root, 'data-vam-opening');
+  };
+  function startOpening() {
+    if (!fixed() || hasAttr(root, 'data-vam-widget')) return;
+    setAttr(root, 'data-vam-opening', '');
+    openingTimer = setTimer(endOpening, OPENING_TIME);
+  }
 
   /* Toggle (PP-R13) */
   function syncToggle(button) {
@@ -243,7 +268,7 @@
   const isOpen = (el) => { try { return hasAttr(el, 'open') || matches(el, ':popover-open'); } catch (e) { return hasAttr(el, 'open'); } };
   const isBox = (el) => localName(el) === 'dialog' && !!qs(el, '[data-vam-close]'); // only VAM can write that mark
   const popUps = () => list(dQsa(D, 'dialog,.vam-b-menu,.vam-b-confirm,.vam-b-morelist')).filter((el) => isOpen(el)
-    && (localName(el) !== 'dialog' || isBox(el)) && !closest(el, '.vam-b-html'));
+    && (localName(el) !== 'dialog' || isBox(el) || (!!asking && el === asking.box)) && !closest(el, '.vam-b-html'));
   const isPanel = (box) => hasAttr(box, 'popover');
   const isOver = (box) => hasAttr(box, 'open');
   const live = (turn) => !!turn && turn === current && isOpen(turn.box);
@@ -251,6 +276,9 @@
   const turnOf = (el) => (live(current) && contains(current.box, el) ? current : null);
   /* What the person fills in: not the tabs in a box, and not the search of a list there */
   const isField = (c) => !hasAttr(c, 'data-vam-filter') && (attr(c, 'type') !== 'radio' || !!closest(c, 'form'));
+  const noteDrawn = (box) => {
+    if (!drawn.has(box)) drawn.set(box, list(qsa(box, CONTROLS)).filter(isField).map((c) => [c, readControl(c)]));
+  };
   const isChanged = (box) => (drawn.get(box) || []).some(([c, was]) => JSON.stringify(readControl(c)) !== JSON.stringify(was));
   function shut(el) {
     try {
@@ -268,7 +296,7 @@
     if (!box || !showModal || isOpen(box) || hasAttr(root, 'data-vam-widget')) return;
     popUps().forEach(shut);
     endLaunch();
-    if (!drawn.has(box)) drawn.set(box, list(qsa(box, CONTROLS)).filter(isField).map((c) => [c, readControl(c)]));
+    noteDrawn(box);
     current = { box, opener };
     put(box);
     const field = isPanel(box) ? null : list(qsa(box, 'input,select,textarea')).find((c) => attr(c, 'type') !== 'hidden');
@@ -279,6 +307,7 @@
     if (!current) return;
     const { box, opener } = current;
     current = null;
+    if (asking && contains(box, asking.form)) closeQuestion();
     popUps().forEach((p) => { if (p === box || contains(box, p)) shut(p); });
     focusEl(opener, { preventScroll: true });
   }
@@ -299,6 +328,8 @@
   /* A pop-up closed, also one that the browser closed, or a section */
   function onToggle(e) {
     const el = e.target;
+    // The browser closed the question, as with Escape
+    if (asking && el === asking.box && !isOpen(el)) goBack(closeQuestion());
     if (current && !isOpen(current.box)) closeBox();
     // An agent's own button can name a box of ours. Only our marks open one, else nothing could close it.
     if (isEl(el) && isBox(el) && isOpen(el) && !(current && el === current.box)) shut(el);
@@ -312,6 +343,12 @@
     shut(current.box);
     put(current.box);
     if (isEl(el) && contains(current.box, el)) focusEl(el);
+    // The question stays above a box that was just opened again
+    if (asking) {
+      closeModal(asking.box);
+      showModal(asking.box);
+      if (isEl(el)) focusEl(el);
+    }
   }
 
   /* Auto height (PP-R14) */
@@ -379,6 +416,11 @@
     else W.scrollTo(0, 0);
   }
 
+  /* A form sends the action it names. One that asks first names it in `data-vam-asks` (FA-R320). */
+  const FORMS = 'form[data-vam-action],form[data-vam-asks]';
+  const actionOf = (el) => (hasAttr(el, 'data-vam-asks') ? attr(el, 'data-vam-asks') : attr(el, 'data-vam-action'));
+  const sends = (el) => hasAttr(el, 'data-vam-action') || hasAttr(el, 'data-vam-asks');
+
   /* Actions (design 4.3): disable while pending, on error restore the fields and show the message */
   const CONTROLS = 'input,select,textarea,button';
   const readControl = (c) => {
@@ -406,7 +448,7 @@
     return values;
   }
   function startAction(el, form) {
-    const name = attr(el, 'data-vam-action');
+    const name = actionOf(el);
     let values = Object.create(null);
     if (form) values = formValues(form);
     else if (hasAttr(el, 'name')) values[attr(el, 'name')] = attr(el, 'value') || '';
@@ -424,9 +466,10 @@
     const timer = setTimer(() => expireAction(clickId), ACTION_TIMEOUT);
     // The pressed form's action name finds the message box again after a `render` (PL-R21).
     const pressedForm = form || closest(el, 'form');
-    const formAction = pressedForm ? attr(pressedForm, 'data-vam-action') : null;
+    const formAction = pressedForm ? actionOf(pressedForm) : null;
     // The box it was pressed in, or the panel it was pressed beside (AL-R303, R304)
     const turn = turnOf(scope);
+    if (form) sent.add(form);
     pending.set(clickId, { scope, snapshot, disabled, msg, timer, formAction, turn, panel: turn ? null : current });
     send('action', { name, values, clickId, state: { screen: view.screen, scrollY: scrollY() } });
   }
@@ -443,8 +486,9 @@
     if (!p) return;
     const message = typeof m.message === 'string' ? m.message : '';
     if (!m.ok && !p.late) p.snapshot.forEach((s) => writeControl(s[0], s[1]));
+    if (m.ok) forget(p);
     // The box stays with the message, and its fields go back, so it is not sent twice by mistake
-    if (m.ok && message && live(p.turn)) (drawn.get(p.turn.box) || []).forEach((s) => writeControl(s[0], s[1]));
+    if (m.ok && message && live(p.turn)) (drawn.get(p.turn.box) || []).forEach((s) => { writeControl(s[0], s[1]); typed.delete(s[0]); });
     if (p.msg && (p.turn || !p.late)) setText(p.msg, message);
     if (m.ok && !(message && p.turn) && answers(p)) {
       closeBox();
@@ -454,7 +498,95 @@
   /* A good answer closes the box it was pressed in, and the panel beside it when nothing was typed there */
   const answers = (p) => live(p.turn) || (live(p.panel) && isPanel(p.panel.box) && !isOver(p.panel.box) && !isChanged(p.panel.box));
 
-  /* Render (PL-R9 to PL-R16, PL-R19 to PL-R21): swap the body in place, keep screen, open parts, scroll, focus */
+  /* What was typed, chosen or ticked and not sent yet stays over new data (FA-R186). A form counts as sent from its
+     press on, until it is changed again; after a press that worked, what it held is forgotten. */
+  const typed = new Set();
+  const sent = new WeakSet();
+  /* Not where it was changed again, as it can be when the answer is late */
+  const forget = (p) => p.snapshot.forEach((s) => { if (sent.has(closest(s[0], 'form'))) typed.delete(s[0]); });
+  const NOT_FILLED = ['hidden', 'submit', 'button', 'reset', 'image'];
+  /* What a control is found again by, or null. `forms` holds the key of each form already read. */
+  function partKey(c, forms) {
+    const n = localName(c);
+    const type = n === 'input' ? inputType(c) : '';
+    if ((n !== 'input' && n !== 'textarea' && n !== 'select') || NOT_FILLED.includes(type)) return null;
+    // A search has no form. The number in a table's id moves with the data, so its column heads tell the table.
+    if (hasAttr(c, 'data-vam-filter')) {
+      const id = attr(c, 'data-vam-filter');
+      const over = byId(D, id);
+      const heads = over ? list(qsa(over, 'thead th')).map(textIn) : [];
+      return JSON.stringify([id.replace(/^(vam-tbl)\d+$/, '$1'), attr(c, 'aria-label'), heads]);
+    }
+    const form = closest(c, FORMS);
+    const name = attr(c, 'name');
+    if (!form || !name) return null;
+    if (!forms.has(form)) {
+      // Not the hidden input that a toggle draws beside its checkbox: showing or hiding a toggle keeps the form
+      const toggles = list(qsa(form, 'input[type="checkbox"]')).map((b) => attr(b, 'name'));
+      const drawnIn = list(qsa(form, 'input[type="hidden"]')).map((h) => [attr(h, 'name'), attr(h, 'value')])
+        .filter((h) => !toggles.includes(h[0]));
+      forms.set(form, [actionOf(form), drawnIn]);
+    }
+    return JSON.stringify([forms.get(form), name, type === 'radio' || type === 'checkbox' ? inputValue(c) : null]);
+  }
+  /* The controls of the page by key, those that are exactly alike in page order. One pass, however many rows. */
+  function fields() {
+    const byKey = new Map();
+    const forms = new Map();
+    list(dQsa(D, 'input,select,textarea')).forEach((c) => {
+      const key = partKey(c, forms);
+      if (key === null) return;
+      if (byKey.has(key)) byKey.get(key).push(c);
+      else byKey.set(key, [c]);
+    });
+    return byKey;
+  }
+  /* A field put back by hand to what the page drew holds nothing typed */
+  function asDrawn(c) {
+    const n = localName(c);
+    if (n === 'textarea') return areaValue(c) === areaDrawn(c);
+    if (n === 'select') {
+      const options = list(qsa(c, 'option'));
+      const first = options.find((o) => optionDrawn(o)) || options[0];
+      return !first || selectValue(c) === optionValue(first);
+    }
+    const type = inputType(c);
+    return type === 'radio' || type === 'checkbox' ? checked(c) === checkedDrawn(c) : inputValue(c) === inputDrawn(c);
+  }
+  function typedNow() {
+    const was = [];
+    if (typed.size === 0) return was;
+    fields().forEach((group, key) => group.forEach((c, at) => {
+      if (!typed.has(c) || asDrawn(c) || (!hasAttr(c, 'data-vam-filter') && sent.has(closest(c, 'form')))) return;
+      was.push({ key, at, of: group.length, state: readControl(c) });
+    }));
+    return was;
+  }
+  function retype(was) {
+    typed.clear();
+    if (was.length === 0) return;
+    const now = fields();
+    was.forEach((w) => {
+      try {
+        const group = now.get(w.key);
+        // Among exactly alike ones the place counts only while their number stays
+        if (!group || group.length !== w.of) return;
+        const c = group[w.at];
+        const type = localName(c) === 'input' ? inputType(c) : '';
+        const box = closest(c, 'dialog');
+        if (box && isBox(box)) noteDrawn(box); // so what comes back still counts as changed there
+        if (type === 'radio') { if (w.state.checked) setChecked(c, true); }
+        else if (type === 'checkbox') setChecked(c, w.state.checked);
+        else if (localName(c) !== 'select' || list(qsa(c, 'option')).some((o) => optionValue(o) === w.state.value)) writeControl(c, w.state);
+        else return; // the choice is gone, and what is drawn now is not the person's
+        typed.add(c);
+        if (hasAttr(c, 'data-vam-filter')) applyFilter(c);
+      } catch (e) { /* one control failing must not stop the rest */ }
+    });
+  }
+
+  /* Render (PL-R9 to PL-R16, PL-R19 to PL-R21): swap the body in place, keep screen, open parts, scroll, focus.
+     With `fresh` the body is a new screen: none of that is kept, and it shows at the height asked for (FA-R385). */
   function freePress(clickId) {
     const p = clickId === undefined ? undefined : pending.get(clickId);
     if (!p) return undefined;
@@ -483,7 +615,17 @@
     }
     const id = attr(el, 'id');
     const name = attr(el, 'name');
-    return id || name ? { id, name } : null;
+    const key = id || name ? { id, name } : {};
+    // A field of a form, or a search, is found as its text is, with the cursor (FA-R186)
+    try {
+      const part = partKey(el, new Map());
+      if (part !== null) {
+        const group = fields().get(part);
+        const caret = carets[localName(el)];
+        Object.assign(key, { part, at: group.indexOf(el), of: group.length, caret: caret && [caret[0](el), caret[1](el)] });
+      }
+    } catch (e) { /* by id or name */ }
+    return key.id || key.name || key.part ? key : null;
   }
   const openers = () => list(dQsa(D, '[data-vam-open]'));
   const openerText = (el) => attr(el, 'aria-label') || textIn(el);
@@ -495,6 +637,15 @@
       if (at >= 0) focusEl(all[at], { preventScroll: true });
       return;
     }
+    const group = key.part ? fields().get(key.part) : undefined;
+    if (group && group.length === key.of) {
+      const found = group[key.at];
+      focusEl(found, { preventScroll: true });
+      const caret = carets[localName(found)];
+      if (caret && key.caret && key.caret[0] !== null) caret[2](found, key.caret[0], key.caret[1]);
+      return;
+    }
+    if (key.part) return; // its form is gone, and the cursor moves to no other row
     let el = key.id ? byId(D, key.id) : null;
     if (!el && key.name) el = list(dQsa(D, '[name]')).find((n) => attr(n, 'name') === key.name) || null;
     if (el) { try { focusEl(el); } catch (e) { /* focus is a courtesy */ } }
@@ -565,7 +716,7 @@
   /* How to put back what the person has open. Each part stands alone: one that cannot be read starts as drawn. */
   function openParts() {
     const back = [];
-    [[openTabs, reopenTabs], [openDetails, reopenDetails], [hiddenToggles, reopenToggles], [openPicks, reopenPicks]].forEach(([read, reopen]) => {
+    [[openTabs, reopenTabs], [openDetails, reopenDetails], [hiddenToggles, reopenToggles], [openPicks, reopenPicks], [typedNow, retype]].forEach(([read, reopen]) => {
       try {
         const was = read();
         back.push(() => reopen(was));
@@ -606,28 +757,43 @@
     if (typeof m.body !== 'string' || m.body.length > MAX_BODY || new TextEncoder().encode(m.body).length > MAX_BODY) return;
     if (m.clickId !== undefined && (typeof m.clickId !== 'string' || !CLICK_ID.test(m.clickId))) return;
     if (m.message !== undefined && (typeof m.message !== 'string' || m.message.length > MAX_MESSAGE)) return;
+    if (m.fresh !== undefined && !isFresh(m.fresh)) return;
     const p = freePress(m.clickId);
+    if (p) forget(p); // the press worked
     if (p && answers(p)) closeBox();
+    if (m.fresh) { // a new screen waits for no box
+      closeQuestion();
+      closeBox();
+      popUps().forEach(shut);
+    }
     held = { m, p };
     letIn();
   }
+  const isFresh = (f) => obj(f) && Object.keys(f).length === 1 && Number.isInteger(f.scrollY) && f.scrollY >= 0;
   function swap(m, p) {
+    const { fresh } = m;
     const screen = view.screen;
-    const y = scrollY();
-    const focus = focusKey();
-    const reopen = openParts();
+    const y = fresh ? fresh.scrollY : scrollY();
+    // Without a place to go back to, the focus stays on the page itself
+    const focus = fresh ? null : focusKey();
+    const reopen = fresh ? [] : openParts();
     endLaunch();
+    endOpening();
     try {
       swapBody(parseBody(m.body));
     } catch (e) {
       return;
     }
     leftOut.clear();
+    if (fresh) {
+      typed.clear();
+      startOpening();
+    }
     // Each step after the swap stands alone: one failing must not skip the rest.
     const step = (fn) => { try { fn(); } catch (e) { /* keep going */ } };
     step(readMenu);
     step(() => {
-      if (!(screen !== null && showScreen(screen))) {
+      if (fresh || !(screen !== null && showScreen(screen))) {
         const all = screens();
         view.screen = null;
         if (all.length > 0) showScreen(attr(all[0], 'data-vam-screen'));
@@ -641,7 +807,7 @@
     if (typeof m.message === 'string') {
       step(() => {
         const form = p && p.formAction !== null
-          ? list(dQsa(D, 'form[data-vam-action]')).find((f) => attr(f, 'data-vam-action') === p.formAction)
+          ? list(dQsa(D, FORMS)).find((f) => actionOf(f) === p.formAction)
           : undefined;
         const box = (form && qs(form, '[data-vam-message]')) || dQs(D, '[data-vam-message]');
         if (box) setText(box, m.message);
@@ -655,6 +821,8 @@
   function print() {
     if (printing) return;
     printing = true;
+    closeQuestion();
+    letIn();
     const hiddenScreens = screens().filter(isHidden);
     const closed = list(dQsa(D, 'details')).filter((d) => !hasAttr(d, 'open'));
     let timer = 0;
@@ -694,7 +862,7 @@
       // The screen is gone from this version: the app stays at the top of the first one, and says so (AL-R213)
       if (typeof r.screen === 'string' && !showScreen(r.screen) && fixed()) sendScroll(0, SCROLLED_INTERVAL);
       else if (typeof r.scrollY === 'number' && r.scrollY >= 0) W.scrollTo(0, r.scrollY);
-    }
+    } else startOpening(); // a page built again has `restore`, and plays no opening
     if (view.mode === 'auto') watchSize();
     else listen(W, 'scroll', onScroll, false);
   }
@@ -735,12 +903,13 @@
 
   /* A press beside a box over the app closes it, unless something was typed. One that began inside is a selection. */
   let downInside = false;
-  const besideBox = (e) => {
-    if (!live(current) || e.target !== current.box || !isOver(current.box)) return false;
-    const b = rect(current.box);
+  const outside = (e, box) => {
+    const b = rect(box);
     return e.clientX < b.left || e.clientX > b.right || e.clientY < b.top || e.clientY > b.bottom;
   };
-  function onDown(e) { downInside = !besideBox(e); }
+  const besideBox = (e) => live(current) && e.target === current.box && isOver(current.box) && outside(e, current.box);
+  const besideQuestion = (e) => !!asking && e.target === asking.box && outside(e, asking.box);
+  function onDown(e) { downInside = !besideBox(e) && !besideQuestion(e); }
   /* A row with a Detail opens where it is pressed, but not on something that has its own use */
   function pressRow(t) {
     const row = closest(t, 'button,a,input,select,textarea,label,summary,dialog,[popover]') ? null : closest(t, 'tr,.vam-b-item');
@@ -752,6 +921,19 @@
   function onClick(e) {
     const t = e.target;
     if (!isEl(t)) return;
+    if (asking && contains(asking.box, t)) {
+      preventDefault(e);
+      const button = closest(t, 'button');
+      if (button) answer(button);
+      else if (!downInside && besideQuestion(e)) goBack(closeQuestion()); // a press beside it says no
+      return;
+    }
+    const press = asker(t);
+    if (press) {
+      preventDefault(e);
+      if (!hasAttr(press.button, 'disabled') && isFilledIn(press.form)) question(press.form, press.drawnIn, press.button);
+      return;
+    }
     if (besideBox(e)) {
       if (!downInside && !isChanged(current.box)) { closeBox(); letIn(); }
       return;
@@ -790,6 +972,83 @@
       if (table) sortTable(table, el);
     }
   }
+  /* The question of a form that asks (FA-R320, FA-R334) is drawn here: a modal box of its own in the body, outside
+     the page's `<main>`, so that no style of the page selects it or is inherited by it. What the page drew in the
+     form holds its words and buttons, and is never shown. The answer is tied to the form by this object alone. */
+  let asking = null; // { box, form, from, menu }
+  function question(form, drawnIn, from) {
+    if (!showModal || asking || !contains(bodyOf(D), form)) return;
+    const box = newElement(D, 'dialog');
+    setAttr(box, 'class', 'vam-b-confirm');
+    setAttr(box, 'role', 'alertdialog');
+    setAttr(box, 'aria-label', attr(drawnIn, 'aria-label') || '');
+    setAttr(box, 'tabindex', '-1');
+    list(childNodes(drawnIn)).forEach((n) => append(box, copyOf(n, true)));
+    list(qsa(box, 'button')).forEach((b) => {
+      rmAttr(b, 'popovertarget');
+      rmAttr(b, 'popovertargetaction');
+      setAttr(b, 'type', 'button');
+    });
+    // A menu closes under a box that is over the app
+    const menu = closest(form, '.vam-b-menu');
+    asking = { box, form, from: isEl(from) ? from : null, menu };
+    const body = bodyOf(D);
+    if (parentOf(script) === body) insertBefore(body, box, script);
+    else append(body, box);
+    showModal(box);
+    focusEl(qs(box, '.vam-b-cancel') || box);
+  }
+  function closeQuestion() {
+    const was = asking;
+    if (!was) return null;
+    asking = null;
+    try { closeModal(was.box); } catch (e) { /* it is closed already */ }
+    const parent = parentOf(was.box);
+    if (parent) removeChild(parent, was.box);
+    return was;
+  }
+  /* The focus goes back to where the question was asked from; in a menu that closed, to the menu's button */
+  function goBack(was) {
+    if (!was) return;
+    let to = was.from;
+    if (was.menu && !isOpen(was.menu)) {
+      const id = attr(was.menu, 'id');
+      to = list(dQsa(D, '[popovertarget]')).find((b) => attr(b, 'popovertarget') === id) || to;
+    }
+    if (to && contains(bodyOf(D), to)) focusEl(to, { preventScroll: true });
+    letIn();
+  }
+  function answer(button) {
+    if (hasAttr(button, 'disabled')) return;
+    const yes = !matches(button, '.vam-b-cancel');
+    const was = closeQuestion();
+    if (yes && contains(bodyOf(D), was.form)) {
+      // Before new data is let in, which draws the form anew
+      startAction(was.form, was.form);
+      shutMenus();
+    }
+    goBack(was);
+  }
+  /* No submit follows the answer, so what a field must hold is checked before the question, as the browser does before
+     a submit. It says there what is missing. */
+  const isFilledIn = (form) => hasAttr(form, 'novalidate') || reportValidity(form);
+  /* The button of the page that opens a question, and the words that question has in the same form */
+  function asker(t) {
+    const button = closest(t, 'button[popovertarget]');
+    if (!button || attr(button, 'popovertargetaction') === 'hide') return null;
+    const drawnIn = byId(D, attr(button, 'popovertarget'));
+    const form = drawnIn && matches(drawnIn, '.vam-b-confirm') ? closest(drawnIn, 'form') : null;
+    return form ? { button, form, drawnIn } : null;
+  }
+  /* A form that asks never sends by a submit: Enter in a field and each submit button open the question instead */
+  function askFirst(form, sub) {
+    const first = qs(form, '.vam-b-confirm');
+    // It says that it asks and has no question: nothing is sent
+    if (!first) return hasAttr(form, 'data-vam-asks');
+    const near = isEl(sub) ? closest(sub, '.vam-b-confirm') : null;
+    question(form, near && contains(form, near) ? near : first, activeOf(D));
+    return true;
+  }
   function onSubmit(e) {
     const form = e.target;
     // PP-R76: a blocked form-action would otherwise blank the frame in WebView2. A dialog form
@@ -797,7 +1056,8 @@
     const sub = e.submitter;
     const method = ((isEl(sub) && hasAttr(sub, 'formmethod') ? attr(sub, 'formmethod') : isEl(form) ? attr(form, 'method') : '') || '').toLowerCase();
     if (method !== 'dialog') preventDefault(e);
-    if (isEl(form) && localName(form) === 'form' && hasAttr(form, 'data-vam-action')) {
+    if (isEl(form) && localName(form) === 'form' && sends(form)) {
+      if (askFirst(form, sub)) return;
       startAction(form, form);
       shutMenus();
     }
@@ -805,6 +1065,9 @@
   function onInput(e) {
     const t = e.target;
     if (!isEl(t)) return;
+    typed.add(t);
+    const form = closest(t, 'form');
+    if (form) sent.delete(form);
     if (hasAttr(t, 'data-vam-filter')) applyFilter(t);
     else if (hasAttr(t, 'data-vam-pick')) pick(t);
     else if (attr(t, 'type') === 'radio') leaveRow(parentOf(t)); // a tab

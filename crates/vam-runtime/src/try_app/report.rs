@@ -1,9 +1,11 @@
 //! The answer of a test: one JSON object, kept small (UA-R53, UA-R54).
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use serde::Serialize;
-use serde_json::Value;
-use vam_spec::app_manifest::AppManifest;
-use vam_spec::app_output::{clip_chars, MAX_MESSAGE_CHARS};
+use serde_json::{Map, Value};
+use vam_spec::app_output::{clip_chars, MAX_APP_MESSAGE_CHARS, MAX_MESSAGE_CHARS};
+use vam_spec::app_place::At;
 
 use super::{PageCheck, WantedPress};
 
@@ -20,14 +22,29 @@ const MAX_NAME_CHARS: usize = vam_spec::app_manifest::MAX_NAME_CHARS;
 const TEXTS_LEFT_OUT: &str =
     "some error output and messages are left out to keep this answer short; press fewer buttons to see them";
 const STATE_CUT: &str = "the data is too long to show whole, and the copy it was in is deleted";
+/// Most names of change files an answer keeps when it is too long.
+const MAX_CHANGES_KEPT: usize = 5;
+const CHANGES_CUT: &str = "only the first 5 change files are named, to keep this answer short";
+const SEARCH_NOT_TRIED: &str = "a search was not tried; press from `at` with its words";
+/// Most of a screen's text in an answer that is too long.
+const SCREEN_CHARS: usize = 100;
 const OUT_OF_TIME: &str = "the test's time ran out before the first press";
 
 /// One press as the answer shows it.
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Press {
+    #[serde(skip_serializing_if = "String::is_empty")]
     button: String,
     result: &'static str,
+    /// Where a press from a named place led (full-apps FA-R394).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    at: Option<PressAt>,
+    /// The record of the place is gone.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    gone: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    note: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -41,6 +58,15 @@ pub(super) struct Press {
     /// Whether the app's logic ran, whatever came of it.
     #[serde(skip)]
     ran: bool,
+}
+
+const NOT_ON_SCREEN: &str = "the button is not on that screen";
+
+/// A place as the answer names it.
+#[derive(Debug, Clone, Serialize)]
+struct PressAt {
+    screen: String,
+    values: Map<String, Value>,
 }
 
 /// Text for the answer: control characters would each take six bytes of JSON.
@@ -81,6 +107,13 @@ impl Press {
         self
     }
 
+    /// The words of the core about what went wrong: they name the fix, so more of them is kept
+    /// (FA-R95).
+    pub(super) fn core_message(mut self, message: &str) -> Self {
+        self.message = Some(short(message, MAX_APP_MESSAGE_CHARS)).filter(|m| !m.is_empty());
+        self
+    }
+
     /// A text of VAM's own that must be whole to be of use.
     pub(super) fn long_message(mut self, message: &str) -> Self {
         self.message = Some(message.to_string());
@@ -96,6 +129,37 @@ impl Press {
         self
     }
 
+    pub(super) fn at(&mut self, place: &At) {
+        self.at = Some(PressAt {
+            screen: short(&place.screen, MAX_NAME_CHARS),
+            values: place.values.clone(),
+        });
+    }
+
+    pub(super) fn gone(mut self) -> Self {
+        self.gone = true;
+        self
+    }
+
+    pub(super) fn is_gone(&self) -> bool {
+        self.gone
+    }
+
+    pub(super) fn worked(&self) -> bool {
+        self.result == "worked"
+    }
+
+    pub(super) fn not_on_screen(&mut self) {
+        self.note = Some(NOT_ON_SCREEN);
+    }
+
+    /// Its error and message, for a screen of the walk.
+    pub(super) fn why(&self) -> String {
+        let parts = [self.error.as_deref(), self.message.as_deref()];
+        let parts: Vec<&str> = parts.into_iter().flatten().collect();
+        parts.join(": ")
+    }
+
     pub(super) fn ran(mut self) -> Self {
         self.ran = true;
         self
@@ -109,7 +173,14 @@ pub(super) struct Report {
     /// The data after the last press that worked, else what the test started with.
     pub(super) state: Option<Value>,
     pub(super) left_out: Vec<String>,
+    /// The change files that ran on the copy (FA-R100).
+    pub(super) changes: Vec<String>,
     notes: Vec<&'static str>,
+    /// What the walk says of each screen (full-apps FA-R393).
+    screens: BTreeMap<String, String>,
+    /// The screens that an entry with `at` worked from.
+    tried: BTreeSet<String>,
+    warnings: Vec<String>,
     /// The last `page` the answer gives, so that a press repeats none.
     last_page: String,
 }
@@ -119,6 +190,8 @@ pub(super) struct Report {
 struct Answer<'a> {
     page: &'a str,
     presses: &'a [Press],
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    screens: &'a BTreeMap<String, String>,
     not_pressed: Vec<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     state: Option<&'a Value>,
@@ -127,28 +200,37 @@ struct Answer<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     state_bytes: Option<usize>,
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    changes: &'a [String],
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
     left_out: &'a [String],
     #[serde(skip_serializing_if = "<[_]>::is_empty")]
     notes: &'a [&'static str],
+    #[serde(skip_serializing_if = "<[_]>::is_empty")]
+    warnings: &'a [String],
 }
 
 fn page_text(page: PageCheck) -> String {
     match page {
-        PageCheck::Opens => "ok".to_string(),
+        PageCheck::Opens | PageCheck::Warned(_) => "ok".to_string(),
         PageCheck::NotChecked => "not_checked".to_string(),
         PageCheck::Fault(text) => short(&text, MAX_PAGE_CHARS),
     }
 }
 
 impl Report {
-    pub(super) fn new(manifest: &AppManifest) -> Self {
+    /// `actions` are the app's buttons.
+    pub(super) fn new(actions: Vec<String>) -> Self {
         let mut report = Self {
-            actions: manifest.actions.clone(),
+            actions,
             page: String::new(),
             presses: Vec::new(),
             state: None,
             left_out: Vec::new(),
+            changes: Vec::new(),
             notes: Vec::new(),
+            screens: BTreeMap::new(),
+            tried: BTreeSet::new(),
+            warnings: Vec::new(),
             last_page: String::new(),
         };
         report.first_page(PageCheck::NotChecked);
@@ -156,8 +238,33 @@ impl Report {
     }
 
     pub(super) fn first_page(&mut self, page: PageCheck) {
+        if let PageCheck::Warned(text) = &page {
+            self.warnings = vec![short(text, MAX_PAGE_CHARS)];
+        }
         self.page = page_text(page);
         self.last_page = self.page.clone();
+    }
+
+    pub(super) fn ran_any(&self) -> bool {
+        self.presses.iter().any(|p| p.ran)
+    }
+
+    pub(super) fn tried(&mut self, screen: &str) {
+        self.tried.insert(screen.to_string());
+    }
+
+    /// What the walk found, and the screens that a search leads to.
+    pub(super) fn walked<'a>(
+        &mut self,
+        screens: BTreeMap<String, String>,
+        mut searched: impl Iterator<Item = &'a str>,
+    ) {
+        for (name, said) in screens {
+            self.screens.insert(name, short(&said, MAX_PAGE_CHARS));
+        }
+        if searched.any(|screen| !self.tried.contains(screen)) {
+            self.notes.push(SEARCH_NOT_TRIED);
+        }
     }
 
     pub(super) fn push(&mut self, press: Press) {
@@ -185,8 +292,8 @@ impl Report {
     }
 
     pub(super) fn text(mut self) -> String {
-        for left_out in &mut self.left_out {
-            *left_out = short(left_out, MAX_MESSAGE_CHARS);
+        for name in self.left_out.iter_mut().chain(&mut self.changes) {
+            *name = short(name, MAX_MESSAGE_CHARS);
         }
         let state = self.state.take().unwrap_or(Value::Null);
         let whole = state.to_string();
@@ -216,16 +323,20 @@ impl Report {
         Answer {
             page: &self.page,
             presses: &self.presses,
+            screens: &self.screens,
             not_pressed: not_pressed.filter(|a| !ran(a)).collect(),
             state: None,
             state_start: None,
             state_bytes: None,
+            changes: &self.changes,
             left_out: &self.left_out,
             notes: &self.notes,
+            warnings: &self.warnings,
         }
     }
 
-    /// Drops error output, then texts, from the last press back, until the rest fits.
+    /// Drops error output, then texts, from the last press back, until the rest fits; at the end
+    /// the names of change files.
     fn fit(&mut self) {
         // Every button counts as not pressed here: the longest that the list can be.
         let fits = |report: &Self| {
@@ -235,8 +346,15 @@ impl Report {
             return;
         }
         self.notes.push(TEXTS_LEFT_OUT);
+        // A screen keeps its name: its long fault is cut first.
+        for said in self.screens.values_mut() {
+            *said = clip_chars(said, SCREEN_CHARS);
+        }
+        if fits(self) {
+            return;
+        }
         type Drop = fn(&mut Press);
-        let drops: [Drop; 3] = [
+        let drops: [Drop; 4] = [
             |press| press.error_output = None,
             |press| press.message = None,
             |press| {
@@ -246,6 +364,11 @@ impl Report {
                     press.page = Some("a fault; its text is left out".to_string());
                 }
             },
+            // The values of a place can be long.
+            |press| {
+                press.at = None;
+                press.note = None;
+            },
         ];
         for drop in drops {
             for i in (0..self.presses.len()).rev() {
@@ -254,6 +377,16 @@ impl Report {
                     return;
                 }
             }
+        }
+        for said in self.screens.values_mut() {
+            said.truncate(said.find(':').unwrap_or(said.len()));
+        }
+        if fits(self) {
+            return;
+        }
+        if self.changes.len() > MAX_CHANGES_KEPT {
+            self.changes.truncate(MAX_CHANGES_KEPT);
+            self.notes.push(CHANGES_CUT);
         }
     }
 }

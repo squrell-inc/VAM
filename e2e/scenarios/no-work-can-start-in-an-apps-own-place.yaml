@@ -1,0 +1,76 @@
+# Proves: TA-R22
+id: no-work-can-start-in-an-apps-own-place
+title: No work can start in an app's own place
+description: >
+  The id of a shared app's own place is read from the node's database. Starting a run or a session there, renaming it and writing a file into it each answer 404. The next press works.
+tags: [workspace, apps]
+needs: process
+status: active
+given:
+  - org-admin
+  - agent-that-builds-apps
+  - org-member
+when:
+  - chat: { text: "e2e-step:build Write the snack app" }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish Publish it", thread: continue }
+  - expect: { run: succeeded }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, remember: { field: pages.0.pageId, as: pg }, fields: { pages.0.kind: app, pages.0.title: Snack money } }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/pages/{{pg}}/audience", status: 200, body: { audience: users, people: [{ userId: "{org-member.userId}", level: use }] }, fields: { audience: users } }
+then:
+  - place-of-app: { page: "{{pg}}", as: place }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/runs", status: 404, idempotencyKey: r1, body: { spec: { spaceId: "{{place}}", inputs: { prompt: "e2e-step:hi Hello", model: mock-model } } } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/sessions", status: 404, idempotencyKey: s1, body: { workspaceId: "{{place}}" } }
+  - identity-request: { as: org-admin, credential: key, method: patch, path: "/v1/spaces/{{place}}", status: 404, body: { label: mine } }
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/workspaces/{{place}}/files/workspace/added.woff2", status: 404, bodyFile: fonts/tiny.woff2, contentType: application/octet-stream }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: k1, body: { action: add, input: { title: Tea, cost: "10" } }, fields: { status: ok, durable: true, state.items.0.title: Tea } }
+guards:
+  - vam:crates/vam-orchestrator/src/spaces.rs
+  - vam:crates/vam-orchestrator/src/api/run_start.rs
+  - vam:crates/vam-orchestrator/src/api/mod.rs
+  - vam:crates/vam-orchestrator/src/api/workspace_files.rs
+mock:
+  - when: { step: build, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/snacks/app.blocks
+          content: |
+            root = Page("Snack money", [Text(data.total.line), Table(data.items, [Col("What", item.title), Col("Cost", item.cost)], empty: "No snacks yet"), Form("add", [Input("title", "What", required: true), Number("cost", "Cost", required: true)])])
+      alsoToolCalls:
+        - name: write_file
+          args:
+            path: apps/snacks/queries.sql
+            content: |
+              -- name: items :many
+              select id, title, cost from snack order by id;
+
+              -- name: total :one
+              select 'Total: ' || coalesce(sum(cost), 0) || ' rupees' as line from snack;
+        - name: write_file
+          args:
+            path: apps/snacks/actions.sql
+            content: |
+              -- name: add (title: text, cost: integer = 1) :free "Added {title}"
+              -- Adds one thing to the list
+              insert into snack (title, cost) values (:title, :cost);
+
+              -- name: remove (id: integer) :ask "Removed item {id}"
+              delete from snack where id = :id;
+        - name: write_file
+          args:
+            path: apps/snacks/tables.sql
+            content: |
+              -- one row per thing bought
+              create table snack (
+                id INTEGER primary key,
+                title TEXT not null,
+                cost INTEGER not null check (cost > 0) -- whole rupees
+              );
+  - when: { step: publish, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/snacks/app.blocks, kind: app, title: Snack money } } }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }

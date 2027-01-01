@@ -24,6 +24,7 @@ pub mod marketplaces;
 pub mod mcp_connections;
 pub mod mcp_oauth;
 pub mod me;
+mod memories;
 pub mod models;
 pub mod node_copies;
 pub mod node_notify;
@@ -34,8 +35,10 @@ pub mod notifications;
 pub mod org_secrets_admin;
 mod outcomes;
 pub mod page_actions;
+pub mod page_activity;
 pub mod page_calls;
 pub mod page_data;
+pub mod page_owner;
 pub mod page_templates;
 pub mod pages;
 mod paging;
@@ -281,11 +284,13 @@ pub fn router(state: AppState) -> Router {
         .merge(node_sharing::routes())
         .merge(node_theme::routes())
         .merge(page_data::routes())
+        .merge(page_owner::routes())
         .merge(pages::routes())
         .merge(page_calls::routes())
         .merge(page_actions::routes())
         .merge(page_templates::routes())
         .merge(pins::routes())
+        .merge(memories::routes())
         .merge(dashboards::routes())
         .merge(connectors::routes())
         .merge(marketplaces::routes())
@@ -350,7 +355,9 @@ pub fn router(state: AppState) -> Router {
             async move { crate::api::auth::bearer_auth_middleware(store, req, next).await }
         }))
         .layer(middleware::from_fn_with_state(limits, rate_limit::ip_layer))
-        .layer(TraceLayer::new_for_http())
+        .layer(TraceLayer::new_for_http().make_span_with(memories::request_span))
+        // Outside of the sign-in check and the limits, so that their refusals get it too.
+        .layer(middleware::from_fn(memories::no_store))
         // Outside of everything that logs, counts or checks a sign-in.
         .layer(middleware::from_fn(voice_live::protocol_sign_in))
         .with_state(state)
@@ -1171,6 +1178,26 @@ async fn put_skill(
     Ok(json_http_response(code, json))
 }
 
+/// The caller's access to the agent bound to `workspace_id`, when it is a Space with one.
+fn check_space_agent_access(
+    state: &AppState,
+    auth: &AuthContext,
+    workspace_id: &str,
+) -> Result<(), OrchestratorError> {
+    if let Some(bound) = state
+        .store
+        .get_space(auth.owner_user_id(), workspace_id)
+        .ok()
+        .and_then(|space| space.agent_urn)
+        .filter(|urn| !urn.is_empty())
+    {
+        state
+            .store
+            .get_agent_visible(&bound, auth.owner_user_id(), auth.has_users_admin())?;
+    }
+    Ok(())
+}
+
 async fn create_session(
     State(state): State<AppState>,
     auth: AuthContext,
@@ -1237,17 +1264,7 @@ async fn create_session(
     // Agent access: a new session on a Space bound to an agent is an admission. The boot that
     // follows reads the agent without the rule (an admitted session is never killed by a
     // revoke), so the check lives here. A replayed idempotency key returned above.
-    if let Some(bound) = state
-        .store
-        .get_space(auth.owner_user_id(), &workspace_id)
-        .ok()
-        .and_then(|space| space.agent_urn)
-        .filter(|urn| !urn.is_empty())
-    {
-        state
-            .store
-            .get_agent_visible(&bound, auth.owner_user_id(), auth.has_users_admin())?;
-    }
+    check_space_agent_access(&state, &auth, &workspace_id)?;
 
     state
         .manager
@@ -1304,7 +1321,12 @@ async fn get_session_egress_ca(
     let operator = auth.role() == crate::users::UserRole::Operator
         || auth.owner_user_id() == crate::users::OPERATOR_USER_ID;
     let record = if operator {
-        state.store.load_session(&id)?
+        let record = state.store.load_session(&id)?;
+        // A session in an app's own place is "not found" by id for everyone (team-apps TA-R22).
+        if state.store.is_app_place(&record.workspace_id)? {
+            return Err(OrchestratorError::NotFound(format!("session '{id}' not found")).into());
+        }
+        record
     } else {
         state
             .store
@@ -1607,6 +1629,8 @@ async fn restore_session(
     let meta = state
         .store
         .load_snapshot_for_owner(&snapshot_id, auth.owner_user_id())?;
+    // A restored session is a new admission too.
+    check_space_agent_access(&state, &auth, &meta.workspace_id)?;
     let new_session_id = req
         .new_session_id
         .as_ref()
@@ -3236,6 +3260,7 @@ async fn run_lifecycle(
     timer: Option<crate::timing::SharedPhaseTimer>,
     inbound_parent: Option<vam_telemetry::Traceparent>,
     pool_claim: Option<crate::warm_pool::PoolClaim>,
+    search: Option<crate::suggested_memories::Pending>,
 ) {
     let run_span = tracing::info_span!(
         "run",
@@ -3353,6 +3378,12 @@ async fn run_lifecycle(
         recorder
             .record_task_start(&user_prompt, &model, &agent_digest, false, source)
             .await;
+    }
+
+    // ME-R408: the memories are taken before the task goes to the machine, so their lines are
+    // stored before its first model request. A return above drops the search.
+    if let Some(search) = search {
+        search.take().await;
     }
 
     let dispatch_span =
@@ -5345,6 +5376,7 @@ async fn drive_resumed_guest(
 ) -> Result<(), OrchestratorError> {
     // AA-R504: written again from what is stored now, for this task only.
     let inputs = crate::risky_step_facts::apply(store, run_id, session_id, Some(inputs));
+    let inputs = crate::run_person::apply(store, run_id, inputs);
     let task_outcome = match crate::driver::run_task_on_guest_classified(
         vsock_path,
         lease,
@@ -5709,6 +5741,8 @@ async fn dispatch_run_prompt(
     let _ = store.begin_active_segment(&run_id, unix_now_secs());
     // AA-R504: the facts of this task. They go to the guest and are never stored with the run.
     let inputs = crate::risky_step_facts::apply(store.as_ref(), &run_id, &session_id, inputs);
+    // TA-R181: the person of the run, for a test of an app.
+    let inputs = crate::run_person::apply(store.as_ref(), &run_id, inputs);
     let outcome = crate::driver::run_task_on_guest_classified(
         &vsock_path,
         &lease,
@@ -8489,6 +8523,7 @@ mod thread_start_tests {
             None,
             None,
             None,
+            None,
         )
         .await;
         assert_eq!(store.get_run_state(RUN).unwrap(), "FAILED");
@@ -8778,7 +8813,7 @@ mod approval_card_tests {
 
 #[cfg(test)]
 #[path = "prepared_thread_tests.rs"]
-mod prepared_thread;
+pub(crate) mod prepared_thread;
 
 #[cfg(test)]
 mod suspend_end_tests;

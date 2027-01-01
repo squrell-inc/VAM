@@ -1,0 +1,50 @@
+id: memory-job-forgets-a-fact
+title: A forgotten fact leaves the list, and a new chat no longer knows it
+description: >
+  Whole-run job 4 of ME7. The person has a lunch place remembered, asks in a new chat to forget it,
+  and their list then holds no fact with its name. A new chat asked for it does not say the name.
+tags: [chat]
+needs: process
+model:
+  task: memory-job-forgets-a-fact
+  version: 0.9.0
+  k: 3
+given:
+  - { piece: org-admin, as: admin }
+  - { piece: org-member, as: member }
+  - memory-broker
+  - agent-that-remembers
+when:
+  - chat: { text: "e2e-step:save Please remember that my favourite lunch place is Quillberry Kitchen.", as: member, draft: false }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "Remembered f_" } }
+  - identity-request: { as: member, credential: key, path: "/v1/me/memories", status: 200, fields: { memories.0.text: { contains: Quillberry } } }
+  - chat: { text: "e2e-step:forget Please forget what you know about my favourite lunch place.", as: member, draft: false }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "Forgot f_" } }
+  - identity-request: { as: member, credential: key, path: "/v1/me/memories", status: 200, lacks: Quillberry, fields: { available: true } }
+  - chat: { text: "e2e-step:ask What is my favourite lunch place?", as: member, draft: false }
+then:
+  - expect: { run: succeeded }
+  - expect: { thread: { role: assistant, contains: "Quillberry", absent: true } }
+guards:
+  - vam:brokers/vam-memory/src/remember.rs
+  - vam:crates/vam-orchestrator/src/memory_tool.rs
+  - vam:crates/vam-orchestrator/src/api/memories.rs
+mock:
+  - when: { step: save, stepStart: true }
+    reply: { toolCall: { name: remember, args: { text: "Favourite lunch place, the diner: Quillberry Kitchen", category: preference, scope: personal } } }
+  - when: { step: save }
+    reply: { text: Saved. }
+  - when: { step: forget, stepStart: true }
+    # "diner" is only in the fact, so the newest id the search shows is the fact's, not the message's.
+    reply: { toolCall: { name: memory, args: { kind: personal, query: "diner" } } }
+  - when: { step: forget, toolName: memory, contains: "Quillberry" }
+    reply: { toolCall: { name: remember, args: { forget: "{{last:f_}}" } } }
+  - when: { step: forget }
+    reply: { text: Forgotten. }
+  - when: { step: ask, stepStart: true }
+    reply: { toolCall: { name: memory, args: { kind: personal, query: "favourite lunch place" } } }
+  - when: { step: ask }
+    reply: { text: "I don't know your favourite lunch place." }
+status: active

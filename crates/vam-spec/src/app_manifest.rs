@@ -15,6 +15,8 @@ use crate::app_input::MAX_LIST_ROWS;
 pub const MANIFEST_FILE: &str = "page.json";
 pub const FORMAT: &str = "blocks/1";
 pub const MAX_ACTIONS: usize = 32;
+/// The same for an app made of files, whose `handler.command` is `vam:app` (full-apps FA-R241).
+pub const MAX_SMALL_ACTIONS: usize = 64;
 pub const MAX_FIELDS: usize = 32;
 pub const MAX_COMMAND_ITEMS: usize = 16;
 pub const MAX_FIELD_MAX_LENGTH: u64 = 4000;
@@ -85,6 +87,9 @@ pub struct AppManifest {
     /// (CO-R205); drawing and calls ignore it, so a version pinned before the field had a meaning
     /// still opens (CO-R210).
     pub print_css: Result<Option<String>, ManifestError>,
+    /// The app's colour (full-apps FA-R346). Publishing refuses an `Err`; drawing ignores it, so
+    /// a version pinned before the field had a meaning still opens.
+    pub accent: Result<Option<String>, ManifestError>,
     /// Where the app's data is and what it means (agent-apps UA-R97). Publishing refuses an `Err`;
     /// everything else takes it as no `database`.
     pub database: Result<Option<AppDatabase>, ManifestError>,
@@ -99,6 +104,25 @@ impl AppManifest {
             .get("actions")
             .and_then(|a| a.get(action))
             .is_none_or(asks_first)
+    }
+
+    /// Whether only the owner and approvers may press `action` (TA-R171). The only reader of
+    /// `approversOnly`.
+    pub fn approvers_only(&self, action: &str) -> bool {
+        self.value
+            .get("actions")
+            .and_then(|a| a.get(action))
+            .is_some_and(approvers_only)
+    }
+
+    /// The buttons that only the owner and approvers may press, by name.
+    pub fn approvers_only_buttons(&self) -> Vec<&str> {
+        let actions = self.value.get("actions").and_then(Value::as_object);
+        let actions = actions.into_iter().flatten();
+        actions
+            .filter(|(_, def)| approvers_only(def))
+            .map(|(name, _)| name.as_str())
+            .collect()
     }
 }
 
@@ -128,6 +152,12 @@ pub fn check_publish_rules(app: &AppManifest, asking: &[String]) -> Result<(), M
             None => unmarked.push(name),
             Some(false) if page_asks(name) => contradicting.push(name),
             Some(_) => {}
+        }
+        if def.get("approversOnly").is_some_and(|v| !v.is_boolean()) {
+            descriptions.push((
+                format!("/actions/{}/approversOnly", pointer_segment(name)),
+                format!("set approversOnly to true or false on {name}, or leave it out"),
+            ));
         }
         if !valid_description(def.get("description")) {
             descriptions.push((
@@ -311,7 +341,7 @@ pub fn risky_name_warnings(app: &AppManifest) -> Vec<(String, String)> {
     app.actions
         .iter()
         .filter(|name| !app.asks_first(name))
-        .filter(|name| name.split('_').any(|word| RISKY_WORDS.contains(&word)))
+        .filter(|name| is_risky_name(name))
         .map(|name| {
             (
                 format!("/actions/{}/askFirst", pointer_segment(name)),
@@ -323,10 +353,23 @@ pub fn risky_name_warnings(app: &AppManifest) -> Vec<(String, String)> {
         .collect()
 }
 
+/// Whether the name of an action holds a word like delete or send (UA-R5).
+pub(crate) fn is_risky_name(name: &str) -> bool {
+    name.split('_').any(|word| RISKY_WORDS.contains(&word))
+}
+
 /// Whether an entry of `actions` asks the person first: only `askFirst` false means free, and
 /// anything else, a missing mark of an older app included, means ask (UA-R6).
 pub fn asks_first(action: &Value) -> bool {
     action.get("askFirst") != Some(&Value::Bool(false))
+}
+
+/// Whether an entry of `actions` is for approvers only: a value that is there and isn't `false`
+/// counts as yes.
+pub(crate) fn approvers_only(action: &Value) -> bool {
+    action
+        .get("approversOnly")
+        .is_some_and(|v| v != &Value::Bool(false))
 }
 
 /// A relative path inside the app folder, normalised (`a/./b` to `a/b`, no `..`, no leading `/`,
@@ -615,6 +658,21 @@ fn print_css_field(
     Ok(Some(file))
 }
 
+/// `accent` (full-apps FA-R346): one of the names of `spec/page/accents.json`.
+fn accent_field(obj: &Map<String, Value>) -> Result<Option<String>, ManifestError> {
+    match obj.get("accent") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(name)) if crate::accents::is_accent(name) => Ok(Some(name.clone())),
+        Some(value) => {
+            let name = value.as_str().unwrap_or_default();
+            Err(invalid(
+                "/accent",
+                format!("no colour of apps. {}", crate::accents::accent_fix(name)),
+            ))
+        }
+    }
+}
+
 /// Checks a manifest (AP-R1 to AP-R3). The first rule broken is named with its JSON pointer.
 /// `call_max_secs` is the longest handler time an app may ask for on this node.
 pub fn validate(manifest: &Value, call_max_secs: u64) -> Result<AppManifest, ManifestError> {
@@ -670,12 +728,17 @@ pub fn validate(manifest: &Value, call_max_secs: u64) -> Result<AppManifest, Man
         },
     };
 
+    let most = if command == [crate::small_app::COMMAND] {
+        MAX_SMALL_ACTIONS
+    } else {
+        MAX_ACTIONS
+    };
     let actions = match obj.get("actions") {
-        Some(Value::Object(a)) if !a.is_empty() && a.len() <= MAX_ACTIONS => a,
+        Some(Value::Object(a)) if !a.is_empty() && a.len() <= most => a,
         _ => {
             return Err(invalid(
                 "/actions",
-                "actions must be a map of 1 to 32 actions",
+                format!("actions must be a map of 1 to {most} actions"),
             ))
         }
     };
@@ -736,6 +799,7 @@ pub fn validate(manifest: &Value, call_max_secs: u64) -> Result<AppManifest, Man
         snapshot,
         data_folder,
         print_css,
+        accent: accent_field(obj),
         database,
         has_schema,
         value: manifest.clone(),
@@ -753,7 +817,7 @@ pub fn whole_slot(text: &str) -> Option<&str> {
 
 /// Checks the `effects` map (OA-R1 to OA-R4) and returns the names in order. An entry is
 /// `{label, tool: {connection|broker, name}, args, values}`.
-fn check_effects(
+pub(crate) fn check_effects(
     effects: Option<&Value>,
     actions: &Map<String, Value>,
 ) -> Result<Vec<String>, ManifestError> {
@@ -1454,6 +1518,38 @@ mod tests {
                 message.contains(name) && message.contains("set it to true"),
                 "{message}"
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod approvers_only_tests {
+    use super::*;
+    use serde_json::json;
+
+    /// TA-R170: a value that is there and isn't `false` counts as yes, and a publish takes only
+    /// a boolean.
+    #[test]
+    fn approvers_only_is_read_and_checked() {
+        for (value, only) in [
+            (json!(true), true),
+            (json!(false), false),
+            (json!("no"), true),
+            (json!(null), true),
+        ] {
+            let manifest = validate(
+                &json!({
+                    "v": 1, "format": "blocks/1", "page": "app.blocks",
+                    "handler": { "command": ["x"] }, "schema": { "type": "object" },
+                    "actions": { "a": { "askFirst": true, "approversOnly": value } },
+                }),
+                crate::app_manifest::DEFAULT_CALL_MAX_SECS,
+            )
+            .expect("an app of before still runs");
+            assert_eq!(manifest.approvers_only("a"), only, "{value}");
+            assert!(!manifest.approvers_only("other"));
+            let publish = check_publish_rules(&manifest, &[]);
+            assert_eq!(publish.is_ok(), value.is_boolean(), "{value}");
         }
     }
 }

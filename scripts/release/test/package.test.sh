@@ -16,7 +16,8 @@ printf 'dummy vam-doc\n' > "$t_tmp/vam-doc"; printf 'dummy vam-doc-render\n' > "
 pdfium="$t_tmp/pdfium"; mkdir -p "$pdfium/licenses"
 printf 'dummy pdfium\n' > "$pdfium/libpdfium.so"; printf 'BSD-3\n' > "$pdfium/licenses/pdfium.txt"
 printf 'dummy vam-ask\n' > "$t_tmp/vam-ask"
-reader=(--doc "$t_tmp/vam-doc" --doc-render "$t_tmp/vam-doc-render" --pdfium "$pdfium" --ask "$t_tmp/vam-ask")
+printf 'dummy vam-app\n' > "$t_tmp/vam-app"
+reader=(--doc "$t_tmp/vam-doc" --doc-render "$t_tmp/vam-doc-render" --pdfium "$pdfium" --ask "$t_tmp/vam-ask" --app "$t_tmp/vam-app")
 
 echo "node bundle"
 out="$t_tmp/out"
@@ -24,7 +25,7 @@ expect_ok "builds the node bundle" "$pkg" --kind node --target "$tgt" --version 
 asset="$out/vam-node-$v-$tgt.tar.gz"
 [ -f "$asset" ] && ok "named vam-node-<v>-<target>.tar.gz" || bad "no $asset"
 listing="$(tar -tzf "$asset" | sed "s#^vam-node-$v-$tgt/##" | sort)"
-for want in vamd vam vam-web-broker vam-schedule-broker vam-notify-broker vam-memory-broker vam-runtime vam-doc vam-doc-render vam-ask scripts/assets.pins LICENSE-APACHE LICENSE-MIT NOTICE README.md \
+for want in vamd vam vam-web-broker vam-schedule-broker vam-notify-broker vam-memory-broker vam-runtime vam-doc vam-doc-render vam-ask vam-app scripts/assets.pins LICENSE-APACHE LICENSE-MIT NOTICE README.md \
   share/vam/base/build-rootfs.sh share/vam/base/Dockerfile share/vam/base/pins share/vam/base/resolve-pins.sh share/vam/base/images/python/Dockerfile share/vam/base/images/node/Dockerfile share/vam/base/manifest.json \
   share/vam/base/pdfium/libpdfium.so share/vam/base/pdfium/licenses/pdfium.txt; do
   expect_match "holds $want" "^$(printf '%s' "$want" | sed 's/\./\\./g')\$" "$listing"
@@ -44,6 +45,7 @@ cmp -s "$d/vam-doc" "$t_tmp/vam-doc" && cmp -s "$d/vam-doc-render" "$t_tmp/vam-d
   && ok "the reader files are the files given" || bad "a reader file differs"
 [ -x "$d/vam-doc" ] && [ -x "$d/vam-doc-render" ] && ok "the reader binaries are executable" || bad "reader mode lost"
 cmp -s "$d/vam-ask" "$t_tmp/vam-ask" && [ -x "$d/vam-ask" ] && ok "vam-ask is the file given, executable" || bad "vam-ask differs"
+cmp -s "$d/vam-app" "$t_tmp/vam-app" && [ -x "$d/vam-app" ] && ok "vam-app is the file given, executable" || bad "vam-app differs"
 echo tampered >> "$kit/Dockerfile"
 expect_fail "a changed kit file no longer matches the manifest" "FAILED|did NOT match" bash -c "cd '$kit' && jq -r '.files | to_entries[] | \"\\(.value)  \\(.key)\"' manifest.json | sha256sum -c -"
 # The kit finds its recipe beside itself (no base/ subdirectory): the script gets past that and
@@ -52,7 +54,7 @@ tar -xzf "$asset" -C "$x" --overwrite
 expect_fail "build-rootfs.sh in the kit finds the recipe beside itself" "not an ELF file" bash "$kit/build-rootfs.sh" --runtime "$d/vam-runtime"
 
 echo "reproducible"
-touch -d '2020-01-01' "$bins"/* "$t_tmp/vam-runtime" "$t_tmp/vam-doc" "$t_tmp/vam-doc-render" "$t_tmp/vam-ask" "$pdfium/libpdfium.so"
+touch -d '2020-01-01' "$bins"/* "$t_tmp/vam-runtime" "$t_tmp/vam-doc" "$t_tmp/vam-doc-render" "$t_tmp/vam-ask" "$t_tmp/vam-app" "$pdfium/libpdfium.so"
 "$pkg" --kind node --target "$tgt" --version "$v" --bins "$bins" --runtime "$t_tmp/vam-runtime" "${reader[@]}" --out "$t_tmp/out2" >/dev/null 2>&1
 expect_eq "the same inputs give the same archive" "$(sha256sum "$asset" | awk '{print $1}')" "$(sha256sum "$t_tmp/out2/vam-node-$v-$tgt.tar.gz" | awk '{print $1}')"
 
@@ -70,6 +72,7 @@ printf '#!/bin/sh\necho vam-notify-broker\n' > "$bins/vam-notify-broker"; chmod 
 expect_fail "a node bundle without --doc" "--doc, --doc-render and --pdfium are required" "$pkg" --kind node --target "$tgt" --version "$v" --bins "$bins" --runtime "$t_tmp/vam-runtime" --doc-render "$t_tmp/vam-doc-render" --pdfium "$pdfium" --out "$t_tmp/o4"
 expect_fail "a node bundle without --pdfium" "--doc, --doc-render and --pdfium are required" "$pkg" --kind node --target "$tgt" --version "$v" --bins "$bins" --runtime "$t_tmp/vam-runtime" --doc "$t_tmp/vam-doc" --doc-render "$t_tmp/vam-doc-render" --out "$t_tmp/o4"
 expect_fail "a node bundle without --ask" "--ask is required" "$pkg" --kind node --target "$tgt" --version "$v" --bins "$bins" --runtime "$t_tmp/vam-runtime" --doc "$t_tmp/vam-doc" --doc-render "$t_tmp/vam-doc-render" --pdfium "$pdfium" --out "$t_tmp/o4"
+expect_fail "a node bundle without --app" "--app is required" "$pkg" --kind node --target "$tgt" --version "$v" --bins "$bins" --runtime "$t_tmp/vam-runtime" --doc "$t_tmp/vam-doc" --doc-render "$t_tmp/vam-doc-render" --pdfium "$pdfium" --ask "$t_tmp/vam-ask" --out "$t_tmp/o4"
 : > "$t_tmp/empty-doc"
 expect_fail "an empty vam-doc" "missing or empty: .*empty-doc" "$pkg" --kind node --target "$tgt" --version "$v" --bins "$bins" --runtime "$t_tmp/vam-runtime" --doc "$t_tmp/empty-doc" --doc-render "$t_tmp/vam-doc-render" --pdfium "$pdfium" --out "$t_tmp/o4"
 mkdir -p "$t_tmp/no-pdfium"

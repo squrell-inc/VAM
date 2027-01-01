@@ -426,6 +426,8 @@ pub async fn start_run(
     crate::hook_context::remove_caller_value(&mut spec.inputs);
     // GN-R28: `capability_map` is the host's alone, dropped the same way.
     crate::capability_map::remove_caller_value(&mut spec.inputs);
+    // FA-R131: `app_tools_only` is the host's alone, dropped the same way.
+    crate::every_agent::remove_caller_value(&mut spec.inputs);
     // AA-R504: `risky_step_facts` is the host's alone, dropped the same way.
     crate::risky_step_facts::remove_caller_value(&mut spec.inputs);
 
@@ -551,9 +553,18 @@ pub async fn start_run(
     // A page app's machine in this Space ends first (AP-R25): the running call finishes, the
     // workspace is committed, the app session ends, and only then does the run boot. The guard
     // holds the Space against new app calls until this run's session row exists below.
-    let app_gate =
+    let held =
         crate::app_idle::hold_space_for_run_start(&state.store, &state.manager, &workspace_id)
             .await?;
+    let app_gate = match held {
+        crate::app_idle::RunHold::Free(gate) => gate,
+        crate::app_idle::RunHold::Stuck(refusal) => {
+            return Err(StartError::Busy {
+                kind: BusyKind::Live,
+                refusal,
+            })
+        }
+    };
     // Emptying or deleting the Space holds that turn too, and takes its threads (DS-R442).
     let still_there = state
         .store
@@ -937,6 +948,16 @@ pub async fn start_run(
     let agents_kind = offer.agents;
     spec.inputs = crate::memory_tool::insert_kinds(spec.inputs.clone(), offer);
 
+    // FA-R131: the tools this run has only for apps, so that their texts can say so.
+    let apps = crate::every_agent::for_run(
+        &state.store,
+        &spec,
+        &agent,
+        caller.owner_user_id.as_str(),
+        !spec.app_id.is_empty(),
+    );
+    spec.inputs = crate::every_agent::insert_app_only(spec.inputs.clone(), &apps.only);
+
     // The capability map (GN-R29): built once from the facts on hand, only when the lever is on.
     // `insert` drops any earlier value, so a lever that is off leaves no input.
     let harness = vam_spec::harness::Harness::from_inputs(spec.inputs.as_ref())
@@ -944,7 +965,7 @@ pub async fn start_run(
     let map = harness.context.capability_map.then(|| {
         crate::capability_map::build(&crate::capability_map::Facts {
             propose_change: harness.human.propose_change,
-            page_publish_rule: crate::capability_map::page_publish_rule(agent.permissions.as_ref()),
+            make: apps.make,
             delegate_offered: crate::delegation::offers(agent.permissions.as_ref()),
             may_hand_off,
             agents: delegate_agents.len(),
@@ -1098,6 +1119,8 @@ pub async fn start_run(
         armed: true,
     };
     let left_out = crate::hook_context::brokers_left_out(&state.store, &run_id, &session_id);
+    // Asked once, for the pins and for the search of memories (ME-R401).
+    let may_use_memory = !left_out.contains(&crate::memory_tool::MEMORY_BROKER);
     let hooked = crate::hsp_hooks::HspHookDispatcher::new(state.store.as_ref())
         .leaving_out(left_out)
         .dispatch_on_request(&run_id, &session_id, Some(spec.clone()))
@@ -1171,6 +1194,11 @@ pub async fn start_run(
         crate::timing::PhaseTimer::shared(run_id.clone(), session_id.clone(), workspace_id.clone());
     let inbound_parent = opts.traceparent.clone();
 
+    // ME-R408: the memories for the person's message are looked for beside the machine, after the
+    // pins (the service answers one call at a time). The start does not wait for them.
+    let search =
+        crate::suggested_memories::start(&state.store, &run_id, &session_id, may_use_memory);
+
     tokio::spawn(async move {
         run_lifecycle(
             manager,
@@ -1191,6 +1219,7 @@ pub async fn start_run(
             Some(phase_timer),
             inbound_parent,
             pool_claim,
+            search,
         )
         .await;
     });

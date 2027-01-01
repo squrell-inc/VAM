@@ -255,3 +255,5 @@ schedules and shared Apps, flagged text with a share, files of an earlier versio
 |---|---|---|---|---|---|
 | 2026-12-28 | ME-R307 | A | the build |  | The card also escapes characters that don't show or that turn a line. |
 | 2026-12-28 | ME-R313 | A | the build |  | The hooks run after the session is made, and a start that fails there or is dropped marks run and session failed. |
+| 2026-12-29 | ME-R300 | B | Roshan 2026-12-29 (ME5 spec) | ME5 | A person's own calls carry the stamped person and, for all agents, the value `urn:vam:host:me`, which never makes a list of its own (ME-R519, `spec/features/memory/13-memory-routes.md`). |
+| 2026-12-29 | ME-R301 | B | Roshan 2026-12-29 (ME5 spec) | ME5 | While `max_facts.about_you` is 0 the person's own list still shows About you facts and can delete them, but takes no change (ME-R507, ME-R512). |

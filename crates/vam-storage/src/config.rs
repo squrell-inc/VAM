@@ -1,5 +1,8 @@
 use std::path::PathBuf;
 
+/// The end of a template image's name. A new number leaves the earlier images unused.
+pub const TEMPLATE_SUFFIX: &str = "_v2.ext4";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Drive9Config {
     pub root_dir: PathBuf,
@@ -65,7 +68,7 @@ impl Drive9Layout {
 
     /// Whole files put together from pieces, each under [`crate::gc::cached_file_name`].
     pub fn cached_files_dir(&self) -> PathBuf {
-        self.cache_dir().join("files")
+        self.cache_dir().join("files_v2")
     }
 
     pub fn cache_db_path(&self) -> PathBuf {
@@ -99,6 +102,18 @@ impl Drive9Layout {
     /// `id` must have passed the history file's own id check.
     pub fn data_set_path(&self, id: &str) -> PathBuf {
         self.data_sets_dir().join(format!("{id}.db"))
+    }
+
+    /// A file here says that the session's image never becomes a golden template: its skills are
+    /// not the ones the template would be keyed by.
+    pub fn no_template_path(&self, session_id: &str) -> PathBuf {
+        self.session_dir(session_id).join("no-template")
+    }
+
+    /// A file here says that the session's image was built by this version, or cloned from a
+    /// template of this version. Only such an image may become a golden template.
+    pub fn current_image_path(&self, session_id: &str) -> PathBuf {
+        self.session_dir(session_id).join("current-image")
     }
 
     pub fn session_image_path(&self, session_id: &str) -> PathBuf {
@@ -135,7 +150,8 @@ impl Drive9Layout {
     ///
     /// `workspace_id` is the host-prefixed id (`{owner}--{suffix}`). There is
     /// no fallback to an unprefixed path — a first session after the prefix
-    /// lands misses once and re-bakes under the new key.
+    /// lands misses once and re-bakes under the new key. The same holds for
+    /// [`TEMPLATE_SUFFIX`].
     pub fn template_path(
         &self,
         workspace_id: &str,
@@ -143,7 +159,7 @@ impl Drive9Layout {
         skills_digest: &str,
     ) -> PathBuf {
         self.workspace_templates_dir(workspace_id)
-            .join(format!("{}_{}.ext4", head_hash, skills_digest))
+            .join(format!("{head_hash}_{skills_digest}{TEMPLATE_SUFFIX}"))
     }
 }
 
@@ -164,9 +180,9 @@ mod tests {
         assert_ne!(alice_path, bob_path);
         assert_ne!(alice_path, unprefixed);
         assert_ne!(bob_path, unprefixed);
-        assert!(alice_path.ends_with("templates/alice--assistant/empty_none.ext4"));
-        assert!(bob_path.ends_with("templates/bob--assistant/empty_none.ext4"));
-        assert!(unprefixed.ends_with("templates/assistant/empty_none.ext4"));
+        assert!(alice_path.ends_with("templates/alice--assistant/empty_none_v2.ext4"));
+        assert!(bob_path.ends_with("templates/bob--assistant/empty_none_v2.ext4"));
+        assert!(unprefixed.ends_with("templates/assistant/empty_none_v2.ext4"));
     }
 }
 

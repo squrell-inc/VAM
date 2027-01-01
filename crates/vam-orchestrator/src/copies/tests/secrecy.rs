@@ -410,6 +410,9 @@ fn only_the_named_things_are_in_the_copies() {
         "page_reads",
         "pins",
         "page_app_calls",
+        "app_values",
+        "app_told",
+        "app_events",
     ] {
         assert!(filled.contains(named), "{named} got no row: {filled:?}");
     }

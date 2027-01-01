@@ -637,7 +637,8 @@ pub(crate) fn seed_targets(
     let web_enabled = crate::web_admission::session_web_enabled(store, session_id, None);
     std::fs::create_dir_all(skills_dir).map_err(|_| "catalog_not_seeded".to_string())?;
     crate::hsp_store::seed_hsp_skills(skills_dir, store, web_enabled).map_err(fail)?;
-    crate::pages_skill::seed_or_log(skills_dir);
+    // No agent reads this folder, so it gets no rules for apps.
+    crate::pages_skill::seed_or_log(skills_dir, "");
     let mcp_plan = crate::mcp_registry::seed_mcp_skills(skills_dir, store, session_id, &owner)
         .map_err(fail)?;
     let mut builtins = crate::session::builtin_tool_catalog();
@@ -790,6 +791,15 @@ impl ActionHost for LiveHost {
         {
             return Err("data_deleted".to_string());
         }
+        // A share may have moved the app into its own place while this waited: nothing runs in
+        // the workspace that it left (team-apps TA-R8).
+        let now = store.get_page_any_owner(&row.page_id);
+        if now
+            .map_err(|_| "storage_unavailable".to_string())?
+            .is_some_and(|page| page.space_id != row.space_id)
+        {
+            return Err("page_gone".to_string());
+        }
         let (session_id, run_id, expires_at) = match resume {
             Some(resume) => {
                 // The approval was raised in this session; its grant is on it. A session that
@@ -822,6 +832,7 @@ impl ActionHost for LiveHost {
                     owner: &row.user_id,
                     agent: &agent,
                     label: format!("outside-action-{}", row.confirm_id),
+                    cap: crate::app_call::SESSION_CAP,
                 })
                 .await
                 .map_err(|reply| {
@@ -1067,6 +1078,8 @@ mod tests {
                 bytes_total: 10,
                 asset_count: 0,
                 clean_report: "[]",
+                published_by: None,
+                made_from: None,
             })
             .unwrap();
         World {

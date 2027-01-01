@@ -15,7 +15,7 @@ use super::*;
 type Reaction = Option<Result<AskAnswer, i32>>;
 
 /// The run's machine, with every question it got.
-struct Machine {
+pub(super) struct Machine {
     asked: std::sync::Arc<Mutex<Vec<AskAppDataRequest>>>,
     /// Closed by VAM before the answer.
     dropped: std::sync::Arc<AtomicUsize>,
@@ -31,7 +31,7 @@ impl Drop for Machine {
 }
 
 impl Machine {
-    fn asked(&self) -> Vec<AskAppDataRequest> {
+    pub(super) fn asked(&self) -> Vec<AskAppDataRequest> {
         self.asked.lock().unwrap().clone()
     }
 }
@@ -44,7 +44,12 @@ fn machine(w: &World, reaction: Reaction) -> Machine {
         NEXT.fetch_add(1, Ordering::Relaxed)
     );
     sql(w, "UPDATE sessions SET vm_id = ?1", [&vm]);
-    let socket = vam_core::jail::vsock_uds_path(&vm);
+    machine_at(&vm, reaction)
+}
+
+/// A machine that answers questions as `vm`.
+pub(super) fn machine_at(vm: &str, reaction: Reaction) -> Machine {
+    let socket = vam_core::jail::vsock_uds_path(vm);
     let _ = std::fs::remove_file(&socket);
     let listener = UnixListener::bind(&socket).unwrap();
     let asked = std::sync::Arc::new(Mutex::new(Vec::new()));
@@ -122,7 +127,7 @@ fn ask() -> Value {
     json!({ "app": CASH, "query": QUERY })
 }
 
-fn some_rows() -> Reaction {
+pub(super) fn some_rows() -> Reaction {
     Some(Ok(AskAnswer::Rows(Rows {
         columns: vec!["total".into()],
         rows: vec![vec![json!(245.5)]],
@@ -172,7 +177,10 @@ fn a_query_goes_with_an_app_and_nothing_else() {
     );
     assert_eq!(
         parse(&to_args(&json!({ "app": CASH, "query": null }))),
-        Ok(Request::Read { app: CASH.into() })
+        Ok(Request::Read {
+            app: CASH.into(),
+            at: None
+        })
     );
 }
 
@@ -683,9 +691,9 @@ fn the_tables_give_way_when_the_answer_gets_too_big() {
     let mut app = cash(&w);
     let data = json!({ "a": "x".repeat(answer::MAX_DATA_BYTES - 8) });
     app.manifest = crate::app_manifest::validate(&with_data(Value::Null)).unwrap();
-    let whole = answer::read(&app, data.clone(), Some(Ok(some_tables(20, 0))));
+    let whole = answer::read(&app, data.clone(), Some(Ok(some_tables(20, 0))), None);
     assert!(!whole.ours.contains("not listed"), "{}", whole.ours);
-    let cut = answer::read(&app, data, Some(Ok(some_tables(400, 3))));
+    let cut = answer::read(&app, data, Some(Ok(some_tables(400, 3))), None);
     assert!(cut.ours.len() + cut.app.len() <= answer::MAX_ANSWER_BYTES);
     let left = cut.app.matches(r#""name":"t"#).count();
     assert!((1..400).contains(&left), "{left}");

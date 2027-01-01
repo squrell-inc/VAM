@@ -3,6 +3,7 @@
 use serde_json::Value;
 
 use super::ask::Question;
+use super::shared::only_its_words;
 use super::{folder, CheckedPress, Cleared, Published};
 use crate::whose_words::Verdict;
 
@@ -54,12 +55,17 @@ fn shown_value(value: &Value) -> String {
     }
 }
 
-/// `"Petty cash" (apps/petty-cash)`. A quote mark in the title can't end it early.
+/// `"Petty cash" (apps/petty-cash)`, or `"Harbour CRM" (shared by Omar)`. A quote mark in the
+/// title can't end it early.
 fn named(app: &Published) -> String {
+    let which = match &app.shared {
+        Some(shared) => shared.said(),
+        None => folder(&app.page).to_string(),
+    };
     format!(
         "\"{}\" ({})",
         shown(&app.page.title).replace('"', "'"),
-        shown(folder(&app.page))
+        shown(&which)
     )
 }
 
@@ -119,6 +125,13 @@ fn lines_marked(query: &str) -> String {
     query.trim().replace('\n', " ⏎ ")
 }
 
+fn copy_line(app: &Published) -> String {
+    format!(
+        "Copy the files of the app {} into this workspace",
+        named(app)
+    )
+}
+
 fn question_line(question: &Question) -> String {
     format!("Ask the data of the app {}", named(&question.app))
 }
@@ -135,7 +148,8 @@ fn press_line(press: &CheckedPress) -> String {
 pub(super) fn first_line(cleared: &Cleared) -> Option<String> {
     match cleared {
         Cleared::List => Some(LIST_LINE.to_string()),
-        Cleared::Read(app) => Some(read_line(app)),
+        Cleared::Read(app, _) => Some(read_line(app)),
+        Cleared::Copy(app) => Some(copy_line(app)),
         Cleared::Press(press) => Some(press_line(press)),
         Cleared::Ask(question) => Some(question_line(question)),
         Cleared::Fault(_) | Cleared::Repeat => None,
@@ -148,11 +162,15 @@ impl Card {
     pub(crate) fn not_the_one_asked(cleared: &Cleared) -> Option<Card> {
         match cleared {
             Cleared::Press(press) => Some(Card::of_press(press, &[NOT_THE_ONE_ASKED])),
-            Cleared::Read(app) => Some(Card {
+            Cleared::Read(app, _) => Some(Card {
                 message: format!("{}\nAsks because: {NOT_THE_ONE_ASKED}", read_line(app)),
                 locked_reason: ONE_CALL,
             }),
             Cleared::Ask(question) => Some(Card::of_question(question, NOT_THE_ONE_ASKED)),
+            Cleared::Copy(app) => Some(Card {
+                message: format!("{}\nAsks because: {NOT_THE_ONE_ASKED}", copy_line(app)),
+                locked_reason: ONE_CALL,
+            }),
             Cleared::List | Cleared::Fault(_) | Cleared::Repeat => None,
         }
     }
@@ -167,6 +185,13 @@ impl Card {
     pub(super) fn read(app: &Published) -> Card {
         Card {
             message: format!("{}\nAsks because: {RULE_ASKS}", read_line(app)),
+            locked_reason: ONE_CALL,
+        }
+    }
+
+    pub(super) fn copy(app: &Published) -> Card {
+        Card {
+            message: format!("{}\nAsks because: {RULE_ASKS}", copy_line(app)),
             locked_reason: ONE_CALL,
         }
     }
@@ -198,7 +223,11 @@ impl Card {
                 "this app was published before its buttons were marked"
             });
         }
-        if !matches!(words, Verdict::Clear(_)) {
+        // A free button of a shared app stays free although colleagues wrote its data (TA-R111).
+        let excused = press.app.shared.is_some()
+            && !press.app.manifest.asks_first(&press.button)
+            && only_its_words(words, &press.app.page.page_id);
+        if !matches!(words, Verdict::Clear(_)) && !excused {
             reasons.push(
                 words
                     .card_reason()

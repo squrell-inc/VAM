@@ -8,9 +8,9 @@ use vam_spec::v1::CommitTurnResponse;
 use vam_storage::app_data_state::{HeldData, HeldSet, LastSave};
 use vam_storage::{Drive9Backend, StorageProfile, WorkspaceManager};
 
-use super::saving::DataSession;
+use super::saving::{DataSession, Why};
 use super::tests::{Files, Lab, Root, SPACE};
-use crate::app_data::{CheckpointOutcome, Press};
+use crate::app_data::{CheckpointOutcome, Permit};
 use crate::session_end::{plan_end, settle_with_plan, Disposition, PreparedSummary, SettleOutcome};
 use crate::turn_commit::{TurnCommitRequest, TurnCommitter};
 
@@ -141,12 +141,15 @@ impl Node {
     }
 
     pub fn mark_press(&self, session: &str, page: &str, call: &str) {
-        let press = Press {
+        let permit = Permit {
             page_id: page.to_string(),
-            caller: "alice".to_string(),
-            call_id: call.to_string(),
+            why: Why {
+                cause: vam_storage::Cause::Press,
+                who: "alice".to_string(),
+                press: Some(call.to_string()),
+            },
         };
-        self.store.app_data.mark_handler_ran(session, press);
+        self.store.app_data.allow_save(session, permit);
     }
 
     pub fn committer(&self) -> Arc<dyn TurnCommitter> {
@@ -253,6 +256,29 @@ impl Node {
         (node, page)
     }
 
+    /// Puts the app in its own place, as a share does: only there does a level count.
+    pub fn to_own_place(&self, page: &str) {
+        let conn = self.store.connection.lock().unwrap();
+        let (owner, from): (String, String) = conn
+            .query_row(
+                "SELECT owner_user_id, space_id FROM pages WHERE page_id = ?1",
+                [page],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        // The published files go along, as in a move.
+        copy_files(
+            &self.layout.workspace_dir(&from),
+            &self.layout.workspace_dir("sp_own_place"),
+        );
+        crate::app_place::make_place_in(&conn, "sp_own_place", &owner, page).unwrap();
+        conn.execute(
+            "UPDATE pages SET space_id = 'sp_own_place' WHERE page_id = ?1",
+            [page],
+        )
+        .unwrap();
+    }
+
     /// Damages an app's history so that it can't be read.
     pub fn damage(&self, page: &str) {
         std::fs::write(self.history_path(page), b"not a history").unwrap();
@@ -268,6 +294,19 @@ impl Node {
         LastSave {
             run: run.to_string(),
             round,
+        }
+    }
+}
+
+fn copy_files(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).into_iter().flatten() {
+        let entry = entry.unwrap();
+        let to = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_files(&entry.path(), &to);
+        } else {
+            std::fs::copy(entry.path(), to).unwrap();
         }
     }
 }

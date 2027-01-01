@@ -8,19 +8,21 @@ use std::path::PathBuf;
 use vam_storage::app_data_state::saved_folder;
 use vam_storage::{
     lists_of, names_in, ChunkStore, HeadLock, ManifestFile, ManifestManager, MerkleManifest,
+    TEMPLATE_SUFFIX,
 };
 
 use super::items::{self, Kind};
+use super::moved::{Moved, View};
 use super::pieces::MarkFiles;
 use super::{evidence, note_lists, sync, Cleaned, Cleaner, Step, WAIT_MS};
 use crate::data_sets::removals::{older_folders, Removal};
-use crate::data_sets::{histories, overlaps, page_folder, Reason, State, HISTORY_WAIT};
+use crate::data_sets::{histories, page_folder, Reason, State, HISTORY_WAIT};
 use crate::error::OrchestratorError;
 use crate::page_data::turn::{hold_if_free, Held};
 
 /// Whether an app's newest version can be relied on, so that older copies may go.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Health {
+pub(super) enum Health {
     Good,
     /// The old copy may be the only good one.
     Bad,
@@ -29,16 +31,18 @@ enum Health {
 }
 
 /// An app of the workspace and every folder its data was ever in, as file lists name them.
-struct App {
-    page_id: String,
+pub(super) struct App {
+    pub page_id: String,
     /// The folder of its register row and the one its published version names.
-    current: Vec<String>,
-    folders: Vec<String>,
-    has_row: bool,
-    unreadable: bool,
+    pub current: Vec<String>,
+    pub folders: Vec<String>,
+    pub has_row: bool,
+    pub unreadable: bool,
     /// Somebody deleted its data: its old copies are not wanted (DS-R413).
-    marked: bool,
-    health: RefCell<Option<Health>>,
+    pub marked: bool,
+    /// Unix seconds.
+    pub created_at: i64,
+    pub health: RefCell<Option<Health>>,
 }
 
 /// A workspace, or a background agent's copy of it, that nobody else works in.
@@ -48,6 +52,8 @@ struct Tree {
     lock: HeadLock,
     /// HEAD, which was read under its lock and has its list.
     head: String,
+    /// When it was made, for a background copy.
+    copied_at: Option<i64>,
 }
 
 /// What becomes of a list.
@@ -61,11 +67,11 @@ fn is_in(file: &ManifestFile, folders: &[String]) -> bool {
     vam_storage::at_or_under_any(&file.path, folders)
 }
 
-fn has_any(list: &MerkleManifest, folders: &[String]) -> bool {
+pub(super) fn has_any(list: &MerkleManifest, folders: &[String]) -> bool {
     list.files.iter().any(|file| is_in(file, folders))
 }
 
-fn unreadable_list(e: vam_storage::Drive9Error) -> OrchestratorError {
+pub(super) fn unreadable_list(e: vam_storage::Drive9Error) -> OrchestratorError {
     OrchestratorError::Core(format!("a workspace's files can't be read: {e}"))
 }
 
@@ -106,6 +112,8 @@ impl Cleaner<'_> {
             true => hold_if_free(store, self.layout, self.queues, space_id)?,
             false => None,
         };
+        // An app's own place has no HEAD before its first press: nothing is wrong with it.
+        let bare = exists && self.is_bare_place(space_id)?;
         // A machine that sleeps was made from the files of its time (DS-R259).
         if exists && (held.is_none() || crate::suspend::sleeps_in(store, space_id)?) {
             return Ok(false);
@@ -120,6 +128,8 @@ impl Cleaner<'_> {
         }
         let deleted = space_marks.iter().any(|m| m.is_workspace());
         let apps = self.apps(space_id, &marks)?;
+        let moved = self.moved_apps(space_id, &marks)?;
+        let moved_deleted = moved.iter().any(|m| m.deleted);
 
         let copies: Vec<String> = {
             let conn = store.pages_conn()?;
@@ -132,9 +142,21 @@ impl Cleaner<'_> {
 
         let mut trees = Vec::new();
         let mut all_held = true;
-        let tree = held.map(|held| self.tree(space_id, held)).transpose()?;
+        // Held to the end also when there is no tree of files to look at.
+        let mut kept_hold = None;
+        let tree = match held {
+            Some(held) if bare => {
+                kept_hold = Some(held);
+                None
+            }
+            held => held.map(|held| self.tree(space_id, held)).transpose()?,
+        };
         match tree {
             Some(Ok(tree)) => trees.push(tree),
+            // Nothing saved: what else a place keeps is cleaned as in any workspace.
+            None if bare => {
+                self.clean_images(space_id, "", true, done)?;
+            }
             none => {
                 // Without a good HEAD nobody knows what to keep (DS-R419).
                 if exists {
@@ -142,14 +164,17 @@ impl Cleaner<'_> {
                 } else {
                     items::forget_gone(store, Kind::List, space_id, &[])?;
                 }
-                self.clean_copies_of_disk(space_id, &marks, deleted, done)?;
+                self.clean_copies_of_disk(space_id, &marks, &moved, deleted, done)?;
                 // A copy's files could still be written back.
-                if copies.is_empty() && !self.anything_left(space_id, &[], &marks, &apps)? {
+                if copies.is_empty() && !self.anything_left(space_id, &[], &marks, &apps, &moved)? {
                     clear.extend(marks.iter().map(|m| m.id));
                     if !exists {
                         let whole = space_marks.iter().filter(|m| m.is_workspace());
                         clear.extend(whole.map(|m| m.id));
                     }
+                }
+                if !exists {
+                    self.drop_links(space_id)?;
                 }
                 drop(none);
                 return Ok(true);
@@ -158,7 +183,10 @@ impl Cleaner<'_> {
         for copy in &copies {
             let held = hold_if_free(store, self.layout, self.queues, copy)?;
             match held.map(|held| self.tree(copy, held)).transpose()? {
-                Some(Ok(tree)) => trees.push(tree),
+                Some(Ok(mut tree)) => {
+                    tree.copied_at = self.copied_at(copy)?;
+                    trees.push(tree);
+                }
                 _ => all_held = false,
             }
         }
@@ -166,18 +194,26 @@ impl Cleaner<'_> {
             done.kept("copy_in_use");
         }
 
-        self.clean_lists(&trees, &marks, &apps, done)?;
-        let all_images = !marks.is_empty();
+        self.clean_lists(&trees, &marks, &apps, &moved, done)?;
+        let all_images =
+            !marks.is_empty() || moved_deleted || moved.iter().any(|m| !m.marks.is_empty());
         for tree in &trees {
             self.clean_images(&tree.space_id, &tree.head, all_images, done)?;
         }
-        self.clean_copies_of_disk(space_id, &marks, false, done)?;
+        self.clean_copies_of_disk(space_id, &marks, &moved, false, done)?;
         self.clean_set_aside(&apps, done)?;
         self.clean_work(space_id, &apps, &copies);
-        if all_held && !self.anything_left(space_id, &copies, &marks, &apps)? {
+        if all_held && !self.anything_left(space_id, &copies, &marks, &apps, &moved)? {
             clear.extend(marks.iter().map(|m| m.id));
         }
+        self.drop_links(space_id)?;
+        drop(kept_hold);
         Ok(true)
+    }
+
+    fn is_bare_place(&self, space_id: &str) -> Result<bool, OrchestratorError> {
+        let head = self.manifests().read_head(space_id);
+        Ok(self.store.is_app_place(space_id)? && head.map_err(unreadable_list)?.is_none())
     }
 
     /// The workspace with `HEAD.lock` and a HEAD whose list can be read. The hold comes back when
@@ -193,6 +229,7 @@ impl Cleaner<'_> {
                 _held: held,
                 lock,
                 head,
+                copied_at: None,
             }),
             None => {
                 tracing::warn!(space_id, "a workspace without a good HEAD is left alone");
@@ -201,7 +238,7 @@ impl Cleaner<'_> {
         })
     }
 
-    fn manifests(&self) -> ManifestManager {
+    pub(super) fn manifests(&self) -> ManifestManager {
         ManifestManager::new(self.layout.clone(), ChunkStore::new(self.layout.clone()))
     }
 
@@ -222,6 +259,7 @@ impl Cleaner<'_> {
             }
             apps.push(App {
                 marked: marks.iter().any(|mark| mark.page_id == page.page_id),
+                created_at: row.map_or(0, |row| row.created_at),
                 current: as_saved(current),
                 folders: as_saved(folders),
                 has_row: set.is_some(),
@@ -280,14 +318,10 @@ impl Cleaner<'_> {
         trees: &[Tree],
         marks: &[Removal],
         apps: &[App],
+        moved: &[Moved],
         done: &mut Cleaned,
     ) -> Result<(), OrchestratorError> {
         let in_use = self.lists_in_use()?;
-        let known: Vec<String> = apps
-            .iter()
-            .flat_map(|app| app.folders.clone())
-            .chain(marks.iter().flat_map(folders_of))
-            .collect();
         for tree in trees {
             let space = tree.space_id.as_str();
             let mut due: Vec<(String, MerkleManifest, Fate)> = Vec::new();
@@ -302,6 +336,11 @@ impl Cleaner<'_> {
                 if name.starts_with(crate::page_publish::MANIFEST_PREFIX) || name == tree.head {
                     continue;
                 }
+                let view = View::new(apps, marks, moved, |at| match tree.copied_at {
+                    Some(copied) => copied <= at,
+                    None => list.made_not_after(at),
+                });
+                let known = view.known();
                 // It stays noted when the name of its folder is no longer known.
                 if !has_any(&list, &known) && !noted.contains(&name) {
                     continue;
@@ -312,39 +351,32 @@ impl Cleaner<'_> {
                     done.kept("list_in_use");
                     continue;
                 }
-                let deleted = marks.iter().any(|mark| {
-                    has_any(&list, &folders_of(mark)) && !self.is_taken_over(mark, apps)
-                });
-                if !deleted && now - since < WAIT_MS {
+                if view.is_being_deleted(&list) {
+                    done.kept("deleting");
+                    continue;
+                }
+                if !view.has_deleted(&list) && now - since < WAIT_MS {
                     done.kept("waiting");
                     continue;
                 }
-                if let Some(fate) = self.fate(&list, apps, &known, done) {
+                if let Some(fate) = self.fate(&list, &view.apps, &known, done) {
                     due.push((name, list, fate));
                 }
             }
             if !due.is_empty() {
-                self.remove_lists(tree, marks, due, done)?;
+                let since_the_move = moved.iter().flat_map(|m| &m.marks);
+                let marks: Vec<&Removal> = marks.iter().chain(since_the_move).collect();
+                self.remove_lists(tree, &marks, due, done)?;
             }
         }
         Ok(())
-    }
-
-    /// Whether another app has the place of deleted data now: its old copies may be that app's,
-    /// and wait their 30 days (DS-R417).
-    fn is_taken_over(&self, mark: &Removal, apps: &[App]) -> bool {
-        let folders = folders_of(mark);
-        apps.iter()
-            .filter(|app| app.page_id != mark.page_id)
-            .flat_map(|app| &app.current)
-            .any(|current| folders.iter().any(|folder| overlaps(current, folder)))
     }
 
     /// What to do with a list that is due. `None`: it stays for now.
     fn fate(
         &self,
         list: &MerkleManifest,
-        apps: &[App],
+        apps: &[&App],
         known: &[String],
         done: &mut Cleaned,
     ) -> Option<Fate> {
@@ -377,7 +409,7 @@ impl Cleaner<'_> {
     fn remove_lists(
         &self,
         tree: &Tree,
-        marks: &[Removal],
+        marks: &[&Removal],
         due: Vec<(String, MerkleManifest, Fate)>,
         done: &mut Cleaned,
     ) -> Result<(), OrchestratorError> {
@@ -484,7 +516,7 @@ impl Cleaner<'_> {
 
     // ---- disk images, disk copies and set-aside histories --------------------------------------
 
-    /// Removes disk images that weren't made for today's HEAD, or all of them (DS-R420).
+    /// Removes disk images that no start would use for today's HEAD, or all of them (DS-R420).
     fn clean_images(
         &self,
         space_id: &str,
@@ -495,7 +527,8 @@ impl Cleaner<'_> {
         let dir = self.layout.workspace_templates_dir(space_id);
         let of_head = format!("{head}_");
         for name in names_in(&dir).map_err(unreadable_list)? {
-            if all || !name.starts_with(&of_head) {
+            let usable = name.starts_with(&of_head) && name.ends_with(TEMPLATE_SUFFIX);
+            if all || !usable {
                 done.bytes += remove_file(&dir.join(name))?.unwrap_or(0);
                 done.removed("disk_images", 1);
                 (self.watch)(Step::ImageRemoved);
@@ -505,11 +538,13 @@ impl Cleaner<'_> {
     }
 
     /// The disk copies of snapshots made through the API. Their `meta.json` stays: it is all that
-    /// a restore reads (DS-R421).
+    /// a restore reads (DS-R421). A deleted app that moved out takes only those from before its
+    /// move without the wait (team-apps TA-R18).
     fn clean_copies_of_disk(
         &self,
         space_id: &str,
         marks: &[Removal],
+        moved: &[Moved],
         deleted: bool,
         done: &mut Cleaned,
     ) -> Result<(), OrchestratorError> {
@@ -519,7 +554,10 @@ impl Cleaner<'_> {
         for (name, path) in there {
             let now = self.counted.ms;
             let since = items::first_seen(self.store, Kind::DiskCopy, space_id, &name, now)?;
-            if marks.is_empty() && !deleted && now - since < WAIT_MS {
+            let of_deleted_app = moved
+                .iter()
+                .any(|m| m.deleted && self.disk_copy_is_from_before(&name, m.link.made_at));
+            if marks.is_empty() && !deleted && !of_deleted_app && now - since < WAIT_MS {
                 done.kept("waiting");
                 continue;
             }
@@ -531,7 +569,21 @@ impl Cleaner<'_> {
         Ok(())
     }
 
-    fn disk_copies(&self, space_id: &str) -> Result<Vec<(String, PathBuf)>, OrchestratorError> {
+    /// Whether a disk copy was made at or before this second. In doubt it was.
+    pub(super) fn disk_copy_is_from_before(&self, id: &str, second: i64) -> bool {
+        #[derive(serde::Deserialize)]
+        struct Meta {
+            created_at: i64,
+        }
+        let meta = std::fs::read(self.places.snapshots.join(id).join("meta.json")).ok();
+        let meta: Option<Meta> = meta.and_then(|m| serde_json::from_slice(&m).ok());
+        meta.is_none_or(|meta| meta.created_at <= second)
+    }
+
+    pub(super) fn disk_copies(
+        &self,
+        space_id: &str,
+    ) -> Result<Vec<(String, PathBuf)>, OrchestratorError> {
         #[derive(serde::Deserialize)]
         struct Meta {
             workspace_id: String,
@@ -626,11 +678,16 @@ impl Cleaner<'_> {
         copies: &[String],
         marks: &[Removal],
         apps: &[App],
+        moved: &[Moved],
     ) -> Result<bool, OrchestratorError> {
         let mut spaces = vec![space_id.to_string()];
         spaces.extend(copies.iter().cloned());
         let head = self.manifests().read_head(space_id).ok().flatten();
         for space in &spaces {
+            let copied_at = match space == space_id {
+                true => None,
+                false => self.copied_at(space)?,
+            };
             let images = self.layout.workspace_templates_dir(space);
             if !names_in(&images).map_err(unreadable_list)?.is_empty() {
                 return Ok(true);
@@ -640,9 +697,12 @@ impl Cleaner<'_> {
                 if is_head || name.starts_with(crate::page_publish::MANIFEST_PREFIX) {
                     continue;
                 }
-                let holds =
-                    |m: &&Removal| has_any(&list, &folders_of(m)) && !self.is_taken_over(m, apps);
-                if marks.iter().any(|m| holds(&m)) {
+                let view = View::new(apps, marks, moved, |at| match copied_at {
+                    Some(copied) => copied <= at,
+                    None => list.made_not_after(at),
+                });
+                let holds = |m: &&Removal| has_any(&list, &folders_of(m)) && !view.is_taken_over(m);
+                if view.marks.iter().any(holds) {
                     return Ok(true);
                 }
             }

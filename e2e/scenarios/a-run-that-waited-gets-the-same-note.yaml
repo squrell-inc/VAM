@@ -1,0 +1,50 @@
+id: a-run-that-waited-gets-the-same-note
+title: A run that waited for an approval gets the same note again
+description: >
+  A run with memory suggestions on stops for an approval. While it waits, the same member saves another fact that fits the message. After the approval the run gets the note it had before, without the new fact, and only one suggestion is recorded for it.
+tags: [chat, permissions]
+needs: process
+given:
+  - org-admin
+  - org-member
+  - memory-broker
+  - agent-that-remembers-with-shell-and-guarded-edit
+when:
+  - stream-open: { name: live, as: org-member }
+  - chat: { text: "e2e-step:s Please remember how I like client updates", as: org-member }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "Remembered f_" } }
+  - chat: { text: "e2e-step:w Write the update for the client with numbers about the Harbor launch, then edit notes.md", as: org-member, harness: { context: { suggestMemories: true } } }
+  - expect: { approval: pending, tool: edit_file }
+  - create-space: { label: "Other notes", as: org-member }
+  - chat: { text: "e2e-step:b Please remember how launch notes are written", as: org-member }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "Remembered f_" } }
+  - approve: { as: org-member }
+  - expect: { of: 1, run: succeeded }
+then:
+  - expect: { of: 1, thread: { role: assistant, contains: "same note" } }
+  - stream-expect: { name: live, event: memory.suggested, fields: { data.runId: "{{run:1}}" }, count: 1 }
+guards:
+  - vam:crates/vam-orchestrator/src/hook_context.rs
+  - vam:crates/vam-orchestrator/src/api/run_start.rs
+mock:
+  - when: { step: s, stepStart: true }
+    reply: { toolCall: { name: remember, args: { text: "Client updates: short, numbers first", category: preference, scope: personal } } }
+  - when: { step: s }
+    reply: { text: Saved. }
+  - when: { step: b, stepStart: true }
+    reply: { toolCall: { name: remember, args: { text: "Write Harbor launch notes in plain words", category: preference, scope: personal } } }
+  - when: { step: b }
+    reply: { text: Saved. }
+  - when: { step: w, notAfterTool: write_file, anyContains: "personal): Client updates" }
+    reply: { toolCall: { name: write_file, args: { path: notes.md, content: "draft" } } }
+  - when: { step: w, afterTool: write_file, notAfterTool: edit_file, anyContains: "personal): Client updates" }
+    reply: { toolCall: { name: edit_file, args: { path: notes.md, old_string: draft, new_string: final } } }
+  - when: { step: w, afterTool: edit_file, anyContains: "personal): Write Harbor launch" }
+    reply: { text: "new fact leaked" }
+  - when: { step: w, afterTool: edit_file, contains: "source=vam:memory ", anyContains: "personal): Client updates" }
+    reply: { text: "same note" }
+  - when: { step: w }
+    reply: { text: "no note" }
+status: active

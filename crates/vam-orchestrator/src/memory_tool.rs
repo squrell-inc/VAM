@@ -331,64 +331,72 @@ fn written(text: &str) -> Vec<crate::receipt::MemoryWrite> {
     found
 }
 
-/// SU-R11, ME-R113: a `remember` call answered a forget or a replace for `person`. A saved machine holds what the guest
-/// had in memory, the forgotten fact included, so every snapshot of that person's suspended runs
-/// goes (their runs then resume on a fresh machine). Returns how many went; `0` for an answer that
-/// removed nothing.
-pub fn forget_answered(store: &crate::SqliteWorkflowStore, person: &str, answer: &str) -> usize {
-    let removed = |action: &str| matches!(action, "forgotten" | "replaced");
-    if !written(answer).iter().any(|w| removed(&w.action)) {
-        return 0;
-    }
-    drop_snapshots(store, person)
+/// The ids a `remember` answer says are gone: forgotten, or replaced by another fact.
+pub(crate) fn removed_ids(answer: &str) -> Vec<String> {
+    written(answer)
+        .into_iter()
+        .filter(|w| matches!(w.action.as_str(), "forgotten" | "replaced"))
+        .map(|w| w.id)
+        .collect()
 }
 
-/// ME-R108: the service took the fact out of its answers but could not finish removing its words,
-/// or no answer came back (`None`) and it may have. A save to About you counts too: without
-/// `replaces` it can move a personal fact (ME-R314). The saved machines go now: the call that
-/// finishes it may never come. Returns how many went.
-pub fn forget_unfinished(
-    store: &crate::SqliteWorkflowStore,
-    person: &str,
-    args: &prost_types::Struct,
-    error: Option<&str>,
-) -> usize {
+/// Whether a `remember` answer says a fact now stands in About you: a share that went through,
+/// also one that found the fact there already.
+pub(crate) fn says_shared(answer: &str) -> bool {
+    !answer.contains("memory_similar:")
+        && answer.match_indices("Remembered f_").any(|(at, _)| {
+            let rest = &answer[at + "Remembered ".len()..];
+            let id = rest.get(..28);
+            let tail = rest.get(28..).unwrap_or_default();
+            id.is_some_and(crate::hook_context::is_fact_id)
+                && (tail.starts_with(" (about_you)")
+                    || tail.starts_with(" (about_you, already saved)"))
+        })
+}
+
+/// What a `remember` call that may remove a fact names (ME-R108): read before the answer, for a
+/// removal that is unfinished or whose answer is lost.
+pub(crate) struct Named {
+    /// The fact ids in `forget` and `replaces`. The model may put any words there, so only what
+    /// has the shape of an id is kept, logged or stored.
+    pub(crate) ids: Vec<String>,
+    /// The text of a save to About you: the person's own copy of these words goes too, and its id
+    /// is not in the call.
+    pub(crate) share_text: Option<String>,
+}
+
+/// `Some` for a call that may remove a fact: a `forget`, a `replaces`, or a save to About you,
+/// which without `replaces` can move a personal fact (ME-R314). Read as the service reads it: a
+/// `text`, and the scope and the ids trimmed.
+pub(crate) fn names_removal(args: &prost_types::Struct) -> Option<Named> {
+    use prost_types::value::Kind;
     let removes = ["forget", "replaces"]
         .iter()
         .any(|name| args.fields.contains_key(*name));
-    // Read as the service reads it: a `text`, and the scope trimmed.
-    let null = |v: &prost_types::Value| {
-        matches!(v.kind, None | Some(prost_types::value::Kind::NullValue(_)))
+    let string = |name: &str| match args.fields.get(name).and_then(|v| v.kind.as_ref()) {
+        Some(Kind::StringValue(s)) => Some(s.trim().to_string()),
+        _ => None,
     };
-    let shares = args.fields.get("text").is_some_and(|v| !null(v))
-        && matches!(
-            args.fields.get("scope").and_then(|v| v.kind.as_ref()),
-            Some(prost_types::value::Kind::StringValue(s))
-                if s.trim() == crate::security::about_you::SCOPE
-        );
-    if !(removes || shares) || error.is_some_and(|e| !e.starts_with("memory_unavailable:")) {
-        return 0;
+    let text_given = args
+        .fields
+        .get("text")
+        .is_some_and(|v| !matches!(v.kind, None | Some(Kind::NullValue(_))));
+    let shares =
+        text_given && string("scope").is_some_and(|s| s == crate::security::about_you::SCOPE);
+    if !(removes || shares) {
+        return None;
     }
-    drop_snapshots(store, person)
-}
-
-fn drop_snapshots(store: &crate::SqliteWorkflowStore, person: &str) -> usize {
-    match crate::suspend::drop_for_person(store, person) {
-        Ok(dropped) => {
-            if dropped > 0 {
-                tracing::info!(
-                    "[suspend] a memory was removed: dropped {dropped} snapshot(s) of the person's runs"
-                );
-            }
-            dropped
-        }
-        Err(e) => {
-            tracing::warn!(
-                "[suspend] could not drop the snapshots after a memory was removed: {e}"
-            );
-            0
-        }
-    }
+    Some(Named {
+        ids: ["forget", "replaces"]
+            .iter()
+            .filter_map(|name| string(name))
+            .filter(|id| crate::hook_context::is_fact_id(id))
+            .collect(),
+        share_text: shares
+            .then(|| string("text"))
+            .flatten()
+            .filter(|text| !text.is_empty()),
+    })
 }
 
 /// The run's outbox event vamd writes for each agents call it answered: the call id and the URNs
@@ -488,6 +496,7 @@ pub fn receipt_facts(
     let events = store.read_outbox_for_run(run_id, 0)?;
     agents_facts(&events, &mut facts);
     crate::hook_context::brief_facts(&events, &mut facts);
+    crate::suggested_memories::receipt_ids(&events, &mut facts);
     Ok(facts)
 }
 
@@ -2976,8 +2985,9 @@ mod tests {
         ] {
             let root = tempfile::tempdir().unwrap();
             let (store, dirs) = crate::suspend::tests::waiting_runs(root.path());
-            assert_eq!(forget_answered(&store, "alice", &answer), 1, "{answer}");
-            assert!(!dirs[0].exists() && dirs[1].exists());
+            let args = prost_types::Struct::default();
+            crate::suggested_memories::removal_starts(&store, "alice", &args).answered(&answer);
+            assert!(!dirs[0].exists() && dirs[1].exists(), "{answer}");
         }
     }
 
@@ -3005,9 +3015,13 @@ mod tests {
         ] {
             let root = tempfile::tempdir().unwrap();
             let (store, dirs) = crate::suspend::tests::waiting_runs(root.path());
-            let went = forget_unfinished(&store, "alice", &args(scope), error);
-            assert_eq!(went, usize::from(gone), "{scope} {error:?}");
-            assert_eq!(dirs[0].exists(), !gone);
+            let args = args(scope);
+            let removal = crate::suggested_memories::removal_starts(&store, "alice", &args);
+            match error {
+                Some(error) => removal.failed(error),
+                None => removal.lost(),
+            }
+            assert_eq!(dirs[0].exists(), !gone, "{scope} {error:?}");
             assert!(dirs[1].exists());
         }
     }
@@ -3929,6 +3943,8 @@ mod tests {
                 bytes_total: 1,
                 asset_count: 0,
                 clean_report: "[]",
+                published_by: None,
+                made_from: None,
             })
             .unwrap()
             .page_id

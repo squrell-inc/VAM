@@ -42,6 +42,8 @@ fn page(fx: &Fx, owner: &str, space: &str, kind: &str, title: &str) -> String {
         bytes_total: 10,
         asset_count: 0,
         clean_report: "[]",
+        published_by: None,
+        made_from: None,
     });
     made.unwrap().page_id
 }
@@ -626,4 +628,33 @@ fn a_wide_default_opens_nothing() {
     for default in [ToolDefault::Allow, ToolDefault::Ask] {
         assert!(!crate::chores::offers(Some(&permissions(default)), TARGET));
     }
+}
+
+/// A moved app is in no workspace of the person's, and the choice between two apps of one name
+/// says none for it (team-apps TA-R21).
+#[test]
+fn a_moved_app_is_listed_with_no_workspace() {
+    let (fx, moved) = with_sales();
+    let kept = space(&fx, "ada", "Home");
+    let kept = page(&fx, "ada", &kept, "app", "Sales");
+    let place = {
+        let conn = fx.store.connection.lock().unwrap();
+        let place = crate::app_place::new_place_id();
+        crate::app_place::make_place_in(&conn, &place, "ada", &moved).unwrap();
+        conn.execute(
+            "UPDATE pages SET space_id = ?2 WHERE page_id = ?1",
+            [&moved, &place],
+        )
+        .unwrap();
+        place
+    };
+    let words = refusal(&fx, sales("pin", None));
+    assert!(words.contains(&format!("id {moved}")), "{words}");
+    assert!(!words.contains(&format!("id {moved}, in")), "{words}");
+    assert!(
+        words.contains(&format!("id {kept}, in the workspace Home")),
+        "{words}"
+    );
+    assert!(!words.contains(&place), "{words}");
+    assert!(!words.contains("own place"), "{words}");
 }

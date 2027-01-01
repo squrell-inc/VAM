@@ -8,6 +8,7 @@ use vam_spec::app_ask::Tables;
 use super::{folder, not_pressed, refused, Published, MAX_LISTED, TOOL};
 use crate::page_calls::{status, CallRow};
 use crate::pages::PageRow;
+use crate::whose_words::Cause;
 use crate::workflow::SqliteWorkflowStore;
 
 /// Who wrote the fenced text (UA-R36).
@@ -18,6 +19,8 @@ pub(crate) const MAX_DATA_BYTES: usize = 16 * 1024;
 pub(crate) const MAX_RESULT_BYTES: usize = 4 * 1024;
 /// Most of the button list, as JSON (UA-R22).
 pub(crate) const MAX_BUTTONS_BYTES: usize = 24 * 1024;
+/// Most of the screen list with its values, as JSON (FA-R396).
+const MAX_SCREENS_BYTES: usize = 8 * 1024;
 /// Room for a whole answer under the limit of one message.
 pub(super) const MAX_ANSWER_BYTES: usize = 56 * 1024;
 /// What a failed press says when it may have run (UA-R35).
@@ -31,6 +34,8 @@ pub(crate) struct Answer {
     /// Empty when the app has no part in it.
     pub app: String,
     pub failed: bool,
+    /// The mark that the chat gets before this is answered (TA-R109).
+    pub words: Option<Cause>,
 }
 
 impl From<String> for Answer {
@@ -40,11 +45,12 @@ impl From<String> for Answer {
 }
 
 impl Answer {
-    pub(super) fn of(ours: impl Into<String>, app: impl Into<String>) -> Self {
+    pub(crate) fn of(ours: impl Into<String>, app: impl Into<String>) -> Self {
         Answer {
             ours: ours.into(),
             app: app.into(),
             failed: false,
+            words: None,
         }
     }
 
@@ -53,6 +59,7 @@ impl Answer {
             ours,
             app: String::new(),
             failed: true,
+            words: None,
         }
     }
 
@@ -107,7 +114,7 @@ impl Data {
         }
         let rest = match snapshot {
             Some(file) => format!("the rest is in the file {file}"),
-            None => "the app has no snapshot file that holds the rest".to_string(),
+            None => "the app has no snapshot file that holds the rest for you to read".to_string(),
         };
         let kept = first_bytes(&text, MAX_DATA_BYTES);
         Data {
@@ -168,33 +175,73 @@ fn buttons(app: &Published) -> Vec<Value> {
                 "asksFirst".into(),
                 Value::Bool(app.manifest.asks_first(name)),
             );
+            // Said only when it is so: an agent can't press it (team-apps TA-R173).
+            if app.manifest.approvers_only(name) {
+                button.insert("approversOnly".into(), Value::Bool(true));
+            }
             Value::Object(button)
         })
         .collect()
 }
 
 /// `tables` is what the machine said about the app's database: its tables, or why there are none.
-/// `None` when the app keeps no data folder.
+/// `None` when the app keeps no data folder. `there`: the place that `data` is of, when one was
+/// asked for; else the data is the saved one, of the first screen.
 pub(crate) fn read(
     app: &Published,
     data: Value,
     tables: Option<Result<Tables, &'static str>>,
+    there: Option<Value>,
 ) -> Answer {
     let mut ours = "The app, its buttons and its data now. To press a button, call use_app with \
                     `app`, `button` and its `values`."
         .to_string();
     let mut body = Map::new();
-    body.insert("app".into(), Value::from(folder(&app.page)));
-    body.insert("title".into(), Value::from(app.page.title.as_str()));
+    match &app.shared {
+        Some(shared) => body.extend(shared.fields(&app.page)),
+        None => {
+            body.insert("app".into(), Value::from(folder(&app.page)));
+            body.insert("title".into(), Value::from(app.page.title.as_str()));
+        }
+    }
+    // The saved data file holds the first screen's data, so it has not the rest of a place's.
+    // The files of a shared app's place are not the agent's, so no path of them is named.
+    let snapshot = app
+        .manifest
+        .snapshot
+        .as_deref()
+        .filter(|_| there.is_none() && app.shared.is_none());
+    if let Some(there) = there {
+        ours.push_str(" `data` is what the screen under `at` shows.");
+        body.insert("at".into(), there);
+    }
+    if let Some(screens) = screens(&app.manifest.value) {
+        ours.push_str(
+            " For the data of one screen under `screens`, call use_app with `app` and `at`: \
+             {screen, values}.",
+        );
+        body.insert("screens".into(), screens);
+    }
     let list = Value::Array(buttons(app));
     if list.to_string().len() <= MAX_BUTTONS_BYTES {
         body.insert("buttons".into(), list);
+    } else if app.shared.is_some() {
+        // Its files are not the agent's to read.
+        ours.push_str(" The button list is too long, so only the names are here.");
+        body.insert("buttons".into(), json!(app.manifest.actions));
     } else {
         ours.push_str(
             " The button list is too long, so only the names are here: read the file under \
              `buttonsIn` for their values.",
         );
-        body.insert("buttonsIn".into(), Value::from(app.page.path.as_str()));
+        // An app made of files has its buttons and their values in `actions.sql` (FA-R49).
+        let file = if vam_spec::small_app::is_small_app(&app.page.path) {
+            ours.push_str(" Buttons written in JavaScript are in `logic/` beside it.");
+            format!("{}/actions.sql", folder(&app.page))
+        } else {
+            app.page.path.clone()
+        };
+        body.insert("buttonsIn".into(), Value::from(file));
         body.insert("buttons".into(), json!(app.manifest.actions));
     }
     if !app.manifest.effects.is_empty() {
@@ -215,7 +262,7 @@ pub(crate) fn read(
             .collect();
         body.insert("toolButtons".into(), Value::Array(tools));
     }
-    let file = snapshot_file(&app.page, app.manifest.snapshot.as_deref());
+    let file = snapshot_file(&app.page, snapshot);
     let data = Data::new(data, file.as_deref());
     if let Some(whole) = data.whole {
         body.insert("data".into(), whole);
@@ -242,6 +289,24 @@ pub(crate) fn read(
     Answer::of(ours, format!("{}{}", Value::Object(body), data.cut))
 }
 
+/// Every screen with the values it takes, or the names alone when that is too long. `None`: an
+/// app without screens.
+fn screens(page_json: &Value) -> Option<Value> {
+    let screens = page_json.get("screens")?.as_object()?;
+    let all = screens
+        .iter()
+        .map(|(name, screen)| {
+            let values = screen.get("values").cloned().unwrap_or_else(|| json!({}));
+            json!({ "screen": name, "values": values })
+        })
+        .collect::<Vec<_>>();
+    let all = Value::Array(all);
+    if all.to_string().len() <= MAX_SCREENS_BYTES {
+        return Some(all);
+    }
+    Some(json!(screens.keys().collect::<Vec<_>>()))
+}
+
 /// Room for the fence around the app's part and for the last words of VAM's.
 const FENCE_ROOM: usize = 4 * 1024;
 
@@ -262,8 +327,10 @@ fn fit_tables(mut tables: Tables, room: usize) -> Tables {
 }
 
 /// The answer of a press, built from its row alone, so a repeat of the call reads the same
-/// (UA-R33 to UA-R35). `snapshot` is the app's data file.
-pub(crate) fn pressed(row: &CallRow, snapshot: Option<&str>) -> Answer {
+/// (UA-R33 to UA-R35). `snapshot` is the app's data file. A `shared` app's owner is somebody
+/// else: only the code of a failure and fixed words are VAM's own (TA-R109), and the agent gets
+/// what the logic printed only where the person's reply has it.
+pub(crate) fn pressed(row: &CallRow, snapshot: Option<&str>, shared: bool) -> Answer {
     // The row names the machine only from the moment the press was handed to it.
     let sent = row.session_id.is_some();
     let Some(reply) = row.reply() else {
@@ -290,6 +357,17 @@ pub(crate) fn pressed(row: &CallRow, snapshot: Option<&str>) -> Answer {
                 written.len()
             );
         }
+        // An app with screens says which place the data is of, or that it is gone (FA-R397).
+        let there = body.get("at").map(
+            |at| json!({ "screen": at["screen"], "values": at["values"], "title": at["title"] }),
+        );
+        let snapshot = snapshot.filter(|_| there.is_none());
+        if let Some(there) = there {
+            shown.insert("at".into(), there);
+        }
+        if body.get("gone") == Some(&Value::Bool(true)) {
+            shown.insert("gone".into(), Value::Bool(true));
+        }
         let state = body.get("state").filter(|s| !s.is_null()).cloned();
         if let Some(state) = state {
             let data = Data::new(state, snapshot);
@@ -304,7 +382,11 @@ pub(crate) fn pressed(row: &CallRow, snapshot: Option<&str>) -> Answer {
         );
     }
     let code = reply.error_code().unwrap_or("machine_unavailable");
-    let printed = row.stderr_tail.as_deref().unwrap_or_default();
+    let printed = if shared {
+        text("stderrTail")
+    } else {
+        row.stderr_tail.as_deref().unwrap_or_default()
+    };
     let printed = Some(printed).filter(|p| !p.trim().is_empty());
     if row.status == status::APP_ERROR {
         let said = json!({ "code": text("appCode"), "message": text("appMessage") });
@@ -315,9 +397,17 @@ pub(crate) fn pressed(row: &CallRow, snapshot: Option<&str>) -> Answer {
                 None => said.to_string(),
             },
             failed: true,
+            words: None,
         };
     }
-    let reason = refused(code, text("message"));
+    // VAM's own refusals have fixed words. Any other failure's words come from the app or its
+    // machine, and may name what the owner wrote.
+    let theirs = shared && row.status != status::REFUSED;
+    let reason = if theirs {
+        refused(code, failure_of(code))
+    } else {
+        refused(code, text("message"))
+    };
     let mut ours = if sent {
         format!("{reason}; {MAY_HAVE_SAVED}")
     } else {
@@ -326,12 +416,38 @@ pub(crate) fn pressed(row: &CallRow, snapshot: Option<&str>) -> Answer {
     if let (Some(secs), false) = (reply.retry_after, sent) {
         ours.push_str(&format!("; wait {secs} seconds"));
     }
-    if printed.is_some() {
-        ours.push_str(". The end of what the app's logic printed as error:");
-    }
+    let app = if theirs {
+        ours.push_str(". What was said of it:");
+        match printed {
+            Some(printed) => format!(
+                "{}\nprinted as error, the end of it:\n{printed}",
+                text("message")
+            ),
+            None => text("message").to_string(),
+        }
+    } else {
+        if printed.is_some() {
+            ours.push_str(". The end of what the app's logic printed as error:");
+        }
+        printed.unwrap_or_default().to_string()
+    };
     Answer {
         ours,
-        app: printed.unwrap_or_default().to_string(),
+        app,
         failed: true,
+        words: None,
+    }
+}
+
+/// VAM's words for a failure of a shared app's press.
+fn failure_of(code: &str) -> &'static str {
+    match code {
+        "handler_timeout" => "the app's logic did not answer in time",
+        "handler_exit" => "the app's logic ended with an error",
+        "handler_bad_output" => "the app's answer can't be read",
+        "output_too_large" => "the app's answer is too long",
+        "machine_unavailable" => "the app's machine could not run the press",
+        "app_busy" => "the app is busy, try again soon",
+        _ => "the press failed",
     }
 }

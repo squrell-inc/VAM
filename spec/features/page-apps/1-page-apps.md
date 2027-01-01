@@ -228,7 +228,7 @@ Contract: POST /v1/pages/{pageId}/calls, 504
 Status: met
 
 **AP-R34** WHEN the guest dies during a call, or vamd restarts with `running` rows from before its start THE SYSTEM SHALL set those rows `failed`.
-Proves: Unproven (unit tests: vam-orchestrator page_app_calls failed on restart)
+Proves: unit test: vam-orchestrator `app_call::tests::a_handler_whose_saved_press_got_no_answer_is_never_run_again`; Unproven (unit tests: vam-orchestrator page_app_calls failed on restart)
 Status: met
 
 **AP-R35** WHEN lane 2's page-version GET returns an app page THE SYSTEM SHALL render it with the snapshot from the workspace HEAD (unless a data folder is declared (DF), in which case the snapshot lives in it) with no VM, or, while a session is live, with the `state` of the newest successful call on that page (from `page_app_calls`), and with its empty state when there is none.
@@ -340,3 +340,13 @@ Squrell-App `e2e/page-apps.spec.ts`, Desktop Web, vamd mocked:
 | 2026-12-09 | AP-R28, AP-R29, AP-R49 | A | coordinator 03:50Z | close | Proved by unit tests that run for real on the CI kernel (Landlock TCP deny, seccomp socket and io_uring deny, env scrub, deny-all egress authorizer). The two microVM scenarios stay pending: on the microVM lane a page published in a live session is not listed until the VM commits (follow-up with lane 2's microVM publish). |
 | 2026-12-24 | AP-R1 | B | coordinator 2026-12-24 20:05Z | #544 | A publish also checks `database` in `page.json` (UA-R97; design section 3). An app that already has a key with that name for something else must rename it to publish again. From DS9, `agent-apps/6-ask-the-data.md`. |
 | 2026-12-24 | AP-R17 | A | coordinator 2026-12-24 20:05Z | #544 | Questions and readings wait in the same line as presses and count among its 4 places (UA-R85, UA-R96). From DS9, `agent-apps/6-ask-the-data.md`. |
+| 2026-12-29 | AP-R1, AP-R4, AP-R6 | B | coordinator 2026-12-29 11:36Z | #623 | Kind `app` also takes `apps/<name>/app.blocks`; its faults name the app's files; the pinned `page.json` is made by VAM (FA-R30, FA-R34, FA-R37). From FA2, `full-apps/2-publish-and-press.md`. |
+| 2026-12-29 | AP-R27, AP-R28 | B | coordinator 2026-12-29 11:36Z | #619, #623 | For an app made of files the published files go with the request, a request may be longer than one frame, and its core runs under narrower locks (FA-R40 to FA-R42). From FA2, `full-apps/2-publish-and-press.md`. |
+| 2026-12-29 | AP-R35, AP-R43 | B | coordinator 2026-12-29 11:36Z | #623 | For an app made of files only a `state` of the current version is drawn, and a copy's workspace gets no `page.json` (FA-R47, FA-R39). From FA2, `full-apps/2-publish-and-press.md`. |
+| 2026-12-29 | AP-R17 | B | coordinator 2026-12-29 12:09Z | | An open goes last and takes no waiting place; behind an open one more waits, and its 15 s start later (FA-R159, FA-R160) |
+| 2026-12-29 | AP-R22, AP-R23 | B | coordinator 2026-12-29 12:09Z | | An open starts a machine only below 56 of the 64 places (FA-R161) |
+| 2026-12-29 | AP-R25 | B | coordinator 2026-12-29 12:09Z | | The app's machine is also put away for an upload, a change of the agent's version and an approved background job (FA-R164) |
+| 2026-12-29 | AP-R26 | B | coordinator 2026-12-29 12:09Z | | Opens and stays count as use, stays for at most 30 minutes (FA-R166, FA-R167) |
+| 2026-12-30 | AP-R13, AP-R22 | B | Roshan 2026-12-30 04:20Z | | A moved app needs no agent, and its machine has the node's image and size (TA-R11, TA-R12). From `team-apps/1-own-place.md`. |
+| 2026-12-30 | AP-R12, AP-R18, AP-R20, AP-R39 | B | Roshan 2026-12-30 18:53Z | | Colleagues with a level press; without access 404 and no row; an old key is answered only to who may still press (TA-R43 to TA-R49). From `team-apps/2-levels.md`. |
+| 2026-12-30 | AP-R17 | B | Roshan 2026-12-30 18:53Z | | In a place 30 wait, 4 from one person, and the 15 s count from joining the line (TA-R58). From `team-apps/2-levels.md`. |

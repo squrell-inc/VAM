@@ -1,0 +1,129 @@
+# Proves: FA-R252, FA-R257
+id: a-deleted-record-says-that-it-is-gone
+title: A deleted record says that it is gone
+description: >
+  After a person is deleted, opening their place answers that it is no longer here, with no page. A place that never was answers the same, and the others open.
+tags: [chat, apps]
+needs: process
+given:
+  - org-admin
+  - agent-that-builds-apps
+when:
+  - chat: "e2e-step:build Write the Club app"
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish Publish it", thread: continue }
+  - expect: { run: succeeded }
+then:
+  - identity-request: { as: "org-admin", credential: "key", path: "/v1/pages?kind=app", status: 200, fields: { pages.0.title: "Club", pages.0.kind: "app" }, remember: { field: "pages.0.pageId", as: "pg" } }
+  - identity-request: { as: "org-admin", credential: "key", method: "post", path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: "seed", body: { action: "seed", input: {  } }, fields: { status: "ok", durable: true } }
+  - identity-request: { as: "org-admin", credential: "key", method: "post", path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: "d1", body: { action: "remove", input: { id: "2" } }, fields: { status: "ok", durable: true } }
+  - identity-request: { as: "org-admin", credential: "key", method: "post", path: "/v1/pages/{{pg}}/open", status: 422, body: { at: { screen: "person", values: { id: 2 } } }, fields: { errorCode: "app_error", appCode: "not_there", appMessage: { contains: "This is no longer here." }, page: { absent: true } } }
+  - identity-request: { as: "org-admin", credential: "key", method: "post", path: "/v1/pages/{{pg}}/open", status: 422, body: { at: { screen: "person", values: { id: 99 } } }, fields: { errorCode: "app_error", appCode: "not_there", appMessage: { contains: "This is no longer here." }, page: { absent: true } } }
+  - identity-request: { as: "org-admin", credential: "key", method: "post", path: "/v1/pages/{{pg}}/open", status: 200, body: { at: { screen: "person", values: { id: 1 } } }, fields: { status: "ok", page.clean.body: { matches: "(?s)4 members.*Ada" } } }
+guards:
+  - vam:crates/vam-spec/src/app_files/mod.rs
+  - vam:crates/vam-spec/src/app_place.rs
+  - vam:crates/vam-app/src/look.rs
+  - vam:crates/vam-orchestrator/src/page_publish.rs
+  - vam:crates/vam-orchestrator/src/app_open.rs
+  - vam:crates/vam-orchestrator/src/app_call.rs
+mock:
+  - when: { step: build, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/club/app.blocks
+          content: |
+            root = Page("Club", [menu, Text(data.club.line), screen])
+            menu = Nav([people, notes], icons: {people: "home", notes: "calendar"})
+      alsoToolCalls:
+        - name: write_file
+          args:
+            path: apps/club/screens/people.blocks
+            content: |
+              route people(q: text = "", page: integer = 1) "People"
+              screen = Column([search, list, pages])
+              search = Form("go_people", [Input("q", "Name", value: data.here.q)], submit: "Search")
+              list = Table(data.people, [Col("Name", item.name)], actions: [Go("Open", person, id: item.id)], empty: "No one found")
+              pages = Pages(data.people)
+        - name: write_file
+          args:
+            path: apps/club/screens/person.blocks
+            content: |
+              route person(id: integer) "Person"
+              screen = Column([Back(), Heading(data.person.name), rename, remove, find])
+              rename = Form("rename", [Input("name", "New name", required: true)], submit: "Rename person", values: {id: data.person.id})
+              remove = Button("Delete", "remove", values: {id: data.person.id}, confirm: "Delete this person?", tone: "danger")
+              find = Form("go_people", [Input("q", "Name")], submit: "Find")
+        - name: write_file
+          args:
+            path: apps/club/screens/notes.blocks
+            content: |
+              route notes() "Notes"
+              screen = Column([Table(data.notes, [Col("Note", item.body)], empty: "No notes yet"), add, seed])
+              add = Form("note_add", [Input("body", "Note", required: true)], submit: "Add note")
+              seed = Button("Add the first five", "seed")
+        - name: write_file
+          args:
+            path: apps/club/queries.sql
+            content: |
+              -- name: club :one
+              select count(*) || ' members' as line from person;
+        - name: write_file
+          args:
+            path: apps/club/queries/people.sql
+            content: |
+              -- name: people :page 2
+              select id, name from person where instr(lower(name), lower(:q)) > 0 order by name, id;
+              
+              -- name: person :one
+              select id, name from person where id = :id;
+        - name: write_file
+          args:
+            path: apps/club/queries/notes.sql
+            content: |
+              -- name: notes :many
+              select id, body from note order by id;
+        - name: write_file
+          args:
+            path: apps/club/actions.sql
+            content: |
+              -- name: seed :free "The first five joined"
+              insert into person (name) values ('Ada'), ('Ben'), ('Cleo'), ('Dan'), ('100% O''Neil');
+              
+              -- name: rename (id: integer, name: text) :free "Renamed to {name}"
+              update person set name = :name where id = :id;
+              
+              -- name: remove (id: integer) :ask "Removed {id}"
+              delete from person where id = :id;
+              
+              -- name: note_add (body: text) :free "Noted"
+              insert into note (body) values (:body);
+        - name: write_file
+          args:
+            path: apps/club/tables.sql
+            content: |
+              -- one row per member
+              create table person (
+                id INTEGER primary key,
+                name TEXT not null
+              );
+              -- one row per note
+              create table note (
+                id INTEGER primary key,
+                body TEXT not null,
+                weight INTEGER not null default 0
+              );
+        - name: write_file
+          args:
+            path: apps/club/sample.sql
+            content: |
+              insert into person (name) values ('Ada'), ('Ben'), ('Cleo'), ('Dan'), ('100% O''Neil');
+  - when: { step: publish, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/club/app.blocks, kind: app, title: Club } } }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+status: active

@@ -794,6 +794,26 @@ features:
       - deleted-app-data-is-gone-and-the-app-starts-empty
       - deleting-an-app-deletes-its-data
       - a-failed-save-tells-the-owner-once
+  - id: apps-shared-with-colleagues
+    area: "Workspaces and storage"
+    surface: "API PUT /v1/pages/{id}/audience with levels, GET /v1/pages?shared=true, GET /v1/pages/{id}?since=, GET /v1/pages/{id}/activity, PUT /v1/pages/{id}/owner; notification kinds app.shared and app.passed_on; action mark :approvers and :person"
+    dev: []
+    arch: [orchestrator/notifications]
+    proves:
+      - sharing-an-app-takes-a-level-for-each-person
+      - a-colleague-opens-and-presses-a-shared-app
+      - a-removed-person-is-refused-at-the-next-click
+      - an-app-shared-with-you-is-in-your-list
+      - an-open-app-hears-of-a-change-and-wakes-no-machine
+      - a-colleague-is-told-once-that-an-app-was-shared
+      - only-approvers-press-an-approvers-only-button
+      - an-agent-never-presses-an-approvers-only-button
+      - a-button-saves-who-pressed-it
+      - the-owner-sees-who-did-what
+      - a-secret-that-was-typed-is-not-kept
+      - what-people-typed-goes-with-the-data
+      - an-owner-passes-an-app-on
+      - an-admin-passes-on-the-apps-of-a-closed-account
   - id: deleting-app-data
     area: "Workspaces and storage"
     surface: "API DELETE /v1/apps/{id}/spaces/{space}?appData, POST /v1/admin/reap; CLI vam apps spaces delete --app-data; notification kind workspace.removal_stuck"
@@ -1203,3 +1223,26 @@ features:
       - catalog-and-key-scopes-never-make-an-agent-admin
       - a-demoted-or-deactivated-admin-is-handled-by-the-rule
       - access-follows-the-agent-across-its-releases
+  - id: changing-a-shared-app
+    area: "Pages and apps"
+    surface: "tool use_app with copy, page_publish from a linked folder; API GET /v1/pages/{id}/versions, POST /v1/pages/{id}/versions/restore"
+    dev: [runtime/tools]
+    arch: [security/permissions, security/run-receipt]
+    proves:
+      - a-colleague-changes-a-shared-app-from-their-own-chat
+      - the-owner-publishes-from-the-old-folder
+      - two-people-change-a-shared-app-and-the-second-starts-again
+      - a-change-that-does-not-fit-the-real-data-is-refused
+      - only-an-editor-copies-publishes-and-goes-back
+      - going-back-a-version-keeps-todays-data
+      - going-back-to-a-version-that-does-not-fit-is-refused
+  - id: agents-use-shared-apps
+    area: "Pages and apps"
+    surface: "tool use_app on apps shared with the person"
+    dev: [runtime/tools]
+    arch: [security/permissions, security/run-receipt]
+    proves:
+      - an-agent-asks-and-presses-a-shared-app
+      - an-agent-reads-one-screen-of-a-shared-app
+      - an-agent-is-refused-like-its-person
+      - a-free-button-of-a-shared-app-stays-free

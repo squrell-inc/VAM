@@ -11,6 +11,7 @@ use super::machine::Machine;
 use super::source::{apps, App, Closed, Set, Survey};
 use crate::copies::storage::join;
 use crate::node_copies::StorageSettings;
+use crate::users::OPERATOR_USER_ID;
 
 /// An old machine that sent something this recently probably runs.
 const JUST_NOW_MS: i64 = 15 * 60 * 1000;
@@ -57,6 +58,9 @@ fn people(count: usize) -> String {
 
 /// The name of the person with this id.
 fn name_of(list: &SetList, id: &str) -> String {
+    if id == OPERATOR_USER_ID {
+        return OPERATOR_USER_ID.to_string();
+    }
     let person = list.people.iter().find(|person| person.user_id == id);
     person.map_or_else(|| "nobody known".to_string(), |p| plain(&p.username))
 }
@@ -260,10 +264,18 @@ impl Summary<'_> {
                         lines.push(format!("  {name}: {}", lost_versions(back)));
                     }
                     if !back.has_files {
+                        let again = match back.list.workspace.app_place {
+                            // Its agent can't publish into the app's own place (team-apps TA-R16).
+                            true => "It can't be opened again yet: publishing to a shared app \
+                                     isn't possible yet."
+                                .to_string(),
+                            false => format!(
+                                "It opens again once its agent publishes it at the same address, {}.",
+                                plain(&back.list.page.path)
+                            ),
+                        };
                         lines.push(format!(
-                            "  {name}: the data is back, its published files aren't. It opens \
-                             again once its agent publishes it at the same address, {}.",
-                            plain(&back.list.page.path)
+                            "  {name}: the data is back, its published files aren't. {again}"
                         ));
                     }
                 }
@@ -309,6 +321,7 @@ impl Summary<'_> {
             apps(self.back().count()),
             people(self.list.people.len())
         )];
+        lines.extend(self.of_the_operator());
         let lost = self.not_whole();
         if !lost.is_empty() {
             lines.push("Not whole:".into());
@@ -320,6 +333,29 @@ impl Summary<'_> {
         });
         lines.extend(self.needs_a_hand());
         lines.join("\n")
+    }
+
+    /// How many apps come back that the old machine's `operator` owned, or whose workspace it did
+    /// (DS-R617).
+    fn of_the_operator(&self) -> Option<String> {
+        let theirs = self.back().filter(|back| {
+            let list = &back.list;
+            [&list.page.owner_user_id, &list.workspace.owner_user_id]
+                .iter()
+                .any(|owner| *owner == OPERATOR_USER_ID)
+        });
+        let count = theirs.count();
+        let owns = match self.check {
+            true => "would own",
+            false => "owns",
+        };
+        (count > 0).then(|| {
+            format!(
+                "The old machine's operator owned {}. This machine's operator {owns} {}.",
+                apps(count),
+                if count == 1 { "it" } else { "them" }
+            )
+        })
     }
 
     /// By name, and never with a value (DS-R720).

@@ -34,13 +34,14 @@ pub mod workspace_write;
 pub use backend::{BackendCapabilities, LocalDirBackend, ObjectStoreBackend, ObjectVersion};
 pub use cache::{CacheManager, CloneStrategy};
 pub use cas::{chunk_bytes, sha256_hex, ChunkStore};
-pub use config::{Drive9Config, Drive9Layout, StorageProfile};
+pub use config::{Drive9Config, Drive9Layout, StorageProfile, TEMPLATE_SUFFIX};
 pub use disk::{Drive9ImageIo, E2fsImageIo, MockImageIo};
 pub use error::Drive9Error;
 pub use frames::{Drive9Client, Drive9Server};
 pub use gc::{
-    cached_file_name, lists_of, names_in, piece_time, remove_cached_file, remove_noted_pieces,
-    remove_workspace_tree, uses_of_all_lists, ListUses, NotedPiece, PieceFate,
+    cached_file_name, lists_of, names_in, piece_time, remove_cached_file,
+    remove_earlier_cached_files, remove_noted_pieces, remove_workspace_tree, uses_of_all_lists,
+    ListUses, NotedPiece, PieceFate,
 };
 pub use history_file::{
     kept_versions, Cause, Cleared, DataInput, HistoryError, HistoryErrorKind, HistoryFile,
@@ -85,8 +86,8 @@ pub use workspace::{
     acquire_workspace_lock, open_workspace_manager, open_workspace_manager_with,
     read_workspace_lock_holder, release_workspace_lock, remove_session_files, skills_digest,
     skills_digest_from_dir, with_skills_writable, DataCheckpoint, DataFolders, DataFrom, DataIn,
-    DataOverlay, Drive9Backend, DroppedEntry, DroppedSummary, EndBase, PreparedEnd, ReclaimReport,
-    WorkspaceManager, ROLLED_BACK_KEEP_CAP_BYTES,
+    DataOverlay, Drive9Backend, DroppedEntry, DroppedSummary, EndBase, MovedFolders, PreparedEnd,
+    ReclaimReport, WorkspaceManager, ROLLED_BACK_KEEP_CAP_BYTES,
 };
 pub use workspace_read::{
     list_workspace_files_from_head, normalize_workspace_file_path, read_workspace_file_from_head,

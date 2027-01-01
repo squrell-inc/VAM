@@ -1,0 +1,115 @@
+id: an-agent-presses-logic-that-asks-first
+title: An agent presses logic that asks first
+description: >
+  An app has two actions in JavaScript, one free and one marked to ask. The agent sees both marks, presses the free one without a card, and asks the person before the other. After the approval the function runs, and the answer has the text it returned.
+tags: [chat, apps]
+needs: process
+given:
+  - org-admin
+  - agent-that-uses-apps
+when:
+  - chat: "e2e-step:build Write the app"
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish Publish it", thread: continue }
+  - expect: { run: succeeded }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, remember: { field: pages.0.pageId, as: pg }, fields: { pages.0.kind: app, pages.0.title: People } }
+  - chat: { text: "e2e-step:use What apps are there?", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:add Add Zubin of Acme", thread: continue }
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:del Remove the first person", thread: continue }
+  - expect: { approval: pending, tool: use_app, fields: { alwaysOffered: false, approvalMessage: { contains: People } } }
+  - expect: { approval: pending, tool: use_app, fields: { alwaysOffered: false, approvalMessage: { contains: drop_person } } }
+  - expect: { approval: pending, tool: use_app, fields: { alwaysOffered: false, approvalMessage: { contains: "id: 1" } } }
+  - approve: latest
+  - expect: { run: succeeded }
+then:
+  - expect: { thread: { role: tool, contains: "\"button\":\"drop_person\"" } }
+  - expect: { thread: { role: tool, contains: "\"description\":\"Removes one person\"" } }
+  - expect: { thread: { role: tool, contains: "\"asksFirst\":true" } }
+  - expect: { thread: { role: tool, contains: "Zubin added" } }
+  - expect: { thread: { role: tool, contains: "Removed Zubin at Acme" } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}/data", status: 200, fields: { state: safe, versions.0.cause: press, versions.0.action: drop_person, versions.1.cause: press, versions.1.action: add_person } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}", status: 200, lacks: "Zubin", fields: { version.html: { contains: "Nobody yet" } } }
+guards:
+  - vam:crates/vam-orchestrator/src/use_app.rs
+  - vam:crates/vam-orchestrator/src/use_app/answer.rs
+  - vam:crates/vam-orchestrator/src/app_call/core_press.rs
+  - vam:crates/vam-app/src/press.rs
+mock:
+  - when: { step: build, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/people/app.blocks
+          content: |
+            root = Page("People", [Table(data.people, [Col("Name", item.name), Col("Company", item.company), Col("By", item.added_by), Col("Day", item.day)], empty: "Nobody yet")])
+      alsoToolCalls:
+        - name: write_file
+          args:
+            path: apps/people/queries.sql
+            content: |
+              -- name: people :many
+              select id, name, company, added_by, case when added_on = date('now') then 'today' else added_on end as day from person order by id;
+        - name: write_file
+          args:
+            path: apps/people/actions.sql
+            content: |
+              -- name: remove (id: integer) :ask "Removed person {id}"
+              delete from person where id = :id;
+        - name: write_file
+          args:
+            path: apps/people/tables.sql
+            content: |
+              -- one row per person
+              create table person (
+                id INTEGER primary key,
+                name TEXT not null,
+                company TEXT not null,
+                added_by TEXT not null,
+                added_on TEXT not null
+              );
+        - name: write_file
+          args:
+            path: apps/people/logic/lib.js
+            content: |
+              const JOIN = ' at ';
+              function label(p) { return p.name + JOIN + p.company; }
+        - name: write_file
+          args:
+            path: apps/people/logic/people.js
+            content: |
+              // name: add_person (name: text, company: text) :free "{name} added"
+              // Adds one person
+              function add_person({ name, company }) {
+                app.run('insert into person (name, company, added_by, added_on) values (:name, :company, :by, :today)',
+                  { name, company, by: app.by, today: app.today });
+              }
+
+              // name: drop_person (id: integer) :ask "Removed person {id}"
+              // Removes one person
+              function drop_person({ id }) {
+                const p = app.one('select name, company from person where id = :id', { id });
+                app.run('delete from person where id = :id', { id });
+                return 'Removed ' + label(p);
+              }
+  - when: { step: publish, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/people/app.blocks, kind: app, title: People } } }
+  - when: { step: use, toolName: use_app, contains: '"apps":' }
+    reply: { toolCall: { name: use_app, args: { app: apps/people } } }
+  - when: { step: use, stepStart: true }
+    reply: { toolCall: { name: use_app, args: {} } }
+  - when: { step: add, stepStart: true }
+    reply: { toolCall: { name: use_app, args: { app: apps/people, button: add_person, values: { name: Zubin, company: Acme } } } }
+  - when: { step: del, lastRole: user, contains: "has already executed" }
+    reply: { text: Removed. }
+  - when: { step: del, stepStart: true }
+    reply: { toolCall: { name: use_app, args: { app: apps/people, button: drop_person, values: { id: 1 } } } }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+  - when: { toolName: use_app }
+    reply: { text: Done. }
+status: active

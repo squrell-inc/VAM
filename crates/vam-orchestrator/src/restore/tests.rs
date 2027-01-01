@@ -7,9 +7,12 @@ use super::test_lab::NewMachine;
 use super::{Exit, Step};
 use crate::copies::test_lab::{tree, CopiesLab};
 use crate::data_sets::removals::RemovalKind;
+use crate::data_sets::tests::SPACE;
 use vam_e2e::object_storage::Fault;
 use vam_storage::copy_format::{AppList, SetList, Stored};
+use vam_storage::{ChunkStore, ManifestManager};
 
+mod app_place;
 mod choosing;
 mod damage;
 mod equal;
@@ -55,6 +58,36 @@ fn everything_comes_back() {
     for page in &pages {
         new.assert_copied(page);
     }
+}
+
+/// FA-R39, DS-R716. The workspace made again has no `page.json` of an app made of files, else
+/// its next publish would be refused. An old app keeps its own.
+#[test]
+fn a_restored_workspace_gets_no_page_json_of_an_app_made_of_files() {
+    let (old, [bills, _]) = old_machine();
+    old.sql(&format!(
+        "UPDATE pages SET path = 'apps/bills/app.blocks' WHERE page_id = '{bills}'"
+    ));
+    old.publish_again(&bills, &[("app.blocks", b"root = Page(\"Bills\", [])")]);
+    old.good_round();
+    let machine = NewMachine::beside(&old).with_admin("setup", "setup");
+    machine.restore().whole();
+    let new = machine.started();
+
+    let layout = &new.layout;
+    let manager = ManifestManager::new(layout.clone(), ChunkStore::new(layout.clone()));
+    let head = manager.read_head(SPACE).unwrap().unwrap();
+    let held = manager.get_manifest(SPACE, &head).unwrap();
+    let held: Vec<&str> = held.files.iter().map(|file| file.path.as_str()).collect();
+    assert!(
+        held.contains(&"workspace/apps/bills/app.blocks"),
+        "{held:?}"
+    );
+    assert!(
+        !held.contains(&"workspace/apps/bills/page.json"),
+        "{held:?}"
+    );
+    assert!(held.contains(&"workspace/apps/trips/page.json"), "{held:?}");
 }
 
 /// Where today's set of `old` lies in the pretend storage.

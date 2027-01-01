@@ -3,6 +3,8 @@ title: Permissions
 description: How tool and internet rules are stored, resolved and enforced, and where untrusted vendor text is fenced.
 status: shipped
 proves:
+  - a-colleague-changes-a-shared-app-from-their-own-chat
+  - a-free-button-of-a-shared-app-stays-free
   - always-allow-and-always-deny-are-remembered
   - always-allow-on-a-released-agent-stops-the-asking
   - always-deny-on-a-released-agent-blocks-later-calls
@@ -27,6 +29,12 @@ proves:
   - a-scheduled-run-skips-the-risky-step-and-says-so
   - the-agent-knows-what-was-always-allowed
   - a-paused-chat-lists-no-saved-choices
+  - an-agent-with-no-tool-rules-makes-tests-and-uses-an-app
+  - an-agent-with-no-tool-rules-reaches-nothing-beyond-apps
+  - a-rule-that-blocks-an-app-tool-still-wins
+  - an-agent-that-asks-by-default-makes-an-app-without-a-card
+  - an-agent-that-may-not-run-commands-tests-only-apps-made-of-files
+  - crates/vam-orchestrator/src/every_agent/tests.rs::a_run_is_told_which_tools_are_only_for_apps
   - crates/vam-orchestrator/tests/permissions_view_tests.rs
   - crates/vam-orchestrator/tests/permissions_api_tests.rs
   - crates/vam-orchestrator/tests/member_draft_agents_tests.rs
@@ -61,6 +69,36 @@ and per outbound host, and enforces that decision. The guest cannot change them.
 
 * Read-only tools are allowed. Mutable-external tools, including MCP tools with no stored class, ask
   (`permissions.rs:1-13`; test `j1_defaults_allow_read_only_ask_mutable_external_and_open_internet`).
+* **Apps made of files are part of VAM.** An agent with no rule that names one of `page_publish`, `try_app`,
+  `use_app`, `load_skill`, `read_file`, `write_file`, `edit_file`, `delete_file` and `glob` is offered it, whatever its
+  default says. Its default steps aside only for an app call: reading and searching `apps/` and the pages guide,
+  writing an app's own files, publishing and testing an app made of files, using an app, and loading `vam-pages`
+  (`crates/vam-orchestrator/src/every_agent.rs`). Any other call follows the agent's own rules and default, and a
+  refusal says what the tool may do without them. A rule that names the tool wins, and so does a `forbid`, a
+  playbook's guard, a path limit and a saved "Always deny". A shared App's run gets none of this. A test of an app
+  with `page.json` runs its program, so it also needs `run`. A record of an allowed app call has scope `platform` and
+  the rule "apps are part of VAM".
+  No app call writes in the folder of a published app with `page.json`. `use_app` isn't offered in a background job,
+  and `try_app` only with `page_publish`.
+* **Links and second names in `apps/`**, for every agent: the file tools refuse a path in `apps/` that goes through a
+  link, and `write_file` and `edit_file` give a file with two names its own copy before they write.
+* **Path rules see one form of a path** (`crates/vam-spec/src/workspace_path.rs`, the rule the node and the
+  machine both read a path with). For a file tool (`read_file`, `view_page`, `write_file`, `edit_file`,
+  `delete_file`, `glob`, `grep`, `try_app`), `context.path` is the full address on both checks, the one on the tool
+  and the one on the file: `apps/x`, `./apps//x` and `/mnt/drive9/workspace/apps/x` are all judged as
+  `/mnt/drive9/workspace/apps/x`, so a rule on a file tool names the full address. The workspace and the skills
+  folder themselves end in a slash. `page_publish` is judged by the short path it reads (`apps/x`), and another
+  tool's `path` stays as sent. A slash given at the end is kept for `glob` and `grep` only. So a `forbid` on a
+  folder's contents, such as `*/private/*`, also refuses `glob` and `grep` of that folder. On the check on the
+  tool, a rule that names only short paths (`apps/*`, with or without `./` in front) is judged on the short form
+  alone. One that names both forms is judged on both: a `forbid` refuses if either matches, a `permit` must hold on
+  each. On the check on the file, a `forbid` with a short path refuses on either form.
+* **A search keeps to the path rules.** `glob` and `grep` are refused when their folder can hold, at any depth,
+  something that a rule keeps from being read: a `forbid` on `ReadFile`, a path `forbid` on `read_file` or on the
+  search itself, or a `permit` on `ReadFile`, or one that names paths on `read_file` or the search, that leaves a
+  part of the folder out. Every rule set of the run counts,
+  a shared App's limit included, and a rule that can't be compared with a folder counts. The refusal does not name
+  what is closed; search a smaller folder. The default rules forbid no reading.
 * [`read_threads`](/runtime/tools/#earlier-threads), which reads the person's own earlier threads, is kept without a
   card under `default: deny`, `default: ask` and an old-format policy. To turn it off, add a rule
   `{ target: "builtin:read_threads", decision: deny }` to the agent (`ask` shows the approval card instead); an
@@ -175,6 +213,7 @@ the choice stays saved. `lockedReason` says why.
 | The scan marked suspicious text | `suspicious text in this chat: asks every time, a new chat starts clean` |
 | Whose words drive the run cannot be checked | `could not check whose words are in this chat: asks every time` |
 | A tool that [brings other people's words](/authoring/skill-manifest/#3-security--safety-attributes) was allowed in the chat | `other people's words are in this chat: asks every time, a new chat starts clean` |
+| The agent read, asked or pressed a [shared app](/runtime/tools/#shared-apps) | `this chat holds words from a shared app: asks every time, a new chat starts clean` |
 
 The pause lasts for every later run in that chat, also after the chat is shortened or the node
 restarts. It follows the run into hand-offs, background jobs, reports, and schedules or delayed
@@ -187,7 +226,14 @@ The pause for other people's words starts when a call of such a tool is allowed,
 next decision. If it cannot be saved, the call is refused and the tool does not run. It is the weakest
 cause: when another one holds too, the card gives that one. A report back from another agent does not
 carry it to the chat that receives the report; hand-offs, background jobs, schedules and delayed messages
-do. A card for a change to settings says `Someone else's words are in this chat.`
+do.
+
+Words from a shared app are weaker still: every other cause replaces this one, and words from two different apps count
+as other people's words. It has one exception. A `:free` button of a shared app shows no card when the only cause is
+words of that same app (or of a list of apps), and the agent's rule for `use_app` doesn't ask
+(`a-free-button-of-a-shared-app-stays-free`).
+
+A card for a change to settings says `Someone else's words are in this chat.`
 
 Other once only cards say `an attached policy asks every time`, `a card refresh asks every time`,
 `a page button asks every time`, `the agent's rule: asks every time`, `a question is asked each time`, `a change the agent proposes is

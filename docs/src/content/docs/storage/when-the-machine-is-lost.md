@@ -11,6 +11,7 @@ proves:
   - a-restore-rehearsal-changes-nothing
   - copies-go-on-after-a-restore-and-the-old-ones-go
   - the-old-machine-stops-after-a-restore
+  - an-operators-app-comes-back-to-the-operator
 description: "Bring people, apps and their data back onto an empty machine from the copies on your own storage, and rehearse it before you need it."
 ---
 
@@ -74,7 +75,7 @@ The exit code says the same for scripts: `0` all whole, `9` something isn't whol
 ## After a restore
 
 - **People** sign in once more, with the passwords they had. Who was switched off stays off.
-- **Apps** open at the same address, for the same people, with every kept version of their data. Their owners' buttons work.
+- **Apps** open at the same address, for the same people, with every kept version of their data. Their owners' buttons work. Apps made with the admin key belong to the `operator`, and come back as the new machine's `operator`'s. The restore says how many.
 - **Agents** aren't in the copies. Install them again to chat with them. Until then their apps can't send anything out.
 - **Copies** go on by themselves, into a new folder on the same storage, with the same recovery key. The old copies go when the new ones are complete. If an app came back in part, or the old machine still sent something newer, its old copy stays until a person deletes the app here, or you delete the folder. `vam node copies show` names such apps.
 - **The old machine**, if it still runs, stops copying and tells the operator and the org admins.

@@ -169,6 +169,11 @@ pub struct SessionRecord {
     pub updated_at: i64,
 }
 
+/// Leaves out the sessions in apps' own places (team-apps TA-R21, TA-R22), for what a person
+/// lists or names by id. In SQL, because the list pages.
+const NOT_IN_A_PLACE_SQL: &str =
+    "workspace_id NOT IN (SELECT space_id FROM spaces WHERE app_place_of IS NOT NULL)";
+
 impl SqliteWorkflowStore {
     pub fn create_session(
         &self,
@@ -438,7 +443,7 @@ impl SqliteWorkflowStore {
         };
         let sql = format!(
             "{SESSION_SELECT}
-             WHERE owner_user_id = ?1 AND {}
+             WHERE owner_user_id = ?1 AND {} AND {NOT_IN_A_PLACE_SQL}
                AND (?4 OR created_at < ?2 OR (created_at = ?2 AND session_id < ?3))
              ORDER BY created_at DESC, session_id DESC LIMIT ?5",
             crate::host_session::NOT_HOST_SQL
@@ -491,7 +496,8 @@ impl SqliteWorkflowStore {
         let result = if let Some(owner) = owner_user_id {
             connection.query_row(
                 &format!(
-                    "{SESSION_SELECT} WHERE session_id = ?1 AND owner_user_id = ?2 AND {}",
+                    "{SESSION_SELECT} WHERE session_id = ?1 AND owner_user_id = ?2 AND {} \
+                     AND {NOT_IN_A_PLACE_SQL}",
                     crate::host_session::NOT_HOST_SQL
                 ),
                 params![session_id, owner],
@@ -1507,6 +1513,8 @@ pub fn initialize_session_schema(connection: &Connection) -> Result<(), Orchestr
         "brings_outside_words",
         "INTEGER NOT NULL DEFAULT 0",
     )?;
+    // full-apps FA-R207: the rules for apps that the session's guide was written with.
+    crate::spaces::add_column_if_missing(connection, "sessions", "app_rules_digest", "TEXT")?;
     Ok(())
 }
 

@@ -13,12 +13,21 @@ use crate::choice_use::tests::{
     space, sql, text, world, World,
 };
 use crate::page_calls::{status, Begun, Finish, NewCall};
-use crate::security::permissions_mode_tests::{context, lease, permissions, AGENT, RUN, SESSION};
+use crate::security::permissions_mode_tests::{
+    context, lease, permissions, release_ver, screen_in_own_chat, setup, AGENT, RUN, SESSION,
+};
 use crate::session::ObservedState;
 use crate::users::LOCAL_USER_ID;
 use crate::whose_words::{Cause, Clear, NotCounted, Unchecked};
 
 mod ask;
+mod copy;
+mod place;
+mod publish_card;
+mod publish_marks;
+mod publish_there;
+mod screens;
+mod shared_apps;
 
 const CASH: &str = "apps/petty-cash";
 const RULE: &str = "builtin:use_app";
@@ -54,7 +63,23 @@ fn manifest(actions: Value) -> Value {
 
 /// A run in the owner's own workspace with the tool in its catalog and a running machine.
 fn desk(rules: &[(&str, PermissionDecision)]) -> World {
-    let mut w = world(rules);
+    armed(world(rules))
+}
+
+/// [`desk`] for an agent with `default` and no rule.
+fn desk_defaulting(default: vam_spec::v1::ToolDefault) -> World {
+    let mut own = permissions(&[]);
+    own.tools.as_mut().unwrap().default = default as i32;
+    let store = setup(Some(own), release_ver());
+    screen_in_own_chat(&store);
+    let ctx = context(&store);
+    armed(World {
+        store: std::sync::Arc::new(store),
+        ctx,
+    })
+}
+
+fn armed(mut w: World) -> World {
     let mut catalog = w.store.get_tool_catalog(SESSION).unwrap();
     catalog.push(catalog_entry());
     w.store.record_tool_catalog(SESSION, &catalog).unwrap();
@@ -65,18 +90,32 @@ fn desk(rules: &[(&str, PermissionDecision)]) -> World {
         [&space(&w), SESSION],
     );
     w.ctx = context(&w.store);
-    let _ = permissions;
     w
 }
 
 /// Publishes an app and gives its page id.
 fn publish_in(w: &World, space: &str, owner: &str, folder: &str, title: &str, m: &Value) -> String {
+    let files = vec![("page.json".to_string(), m.to_string().into_bytes())];
+    let id = publish_files(w, space, owner, folder, title, files);
+    if let Some(data) = m["dataFolder"].as_str() {
+        holds(&id, &format!("{folder}/{data}"));
+    }
+    id
+}
+
+fn publish_files(
+    w: &World,
+    space: &str,
+    owner: &str,
+    folder: &str,
+    title: &str,
+    files: Vec<(String, Vec<u8>)>,
+) -> String {
     let path = if folder.is_empty() {
         "page.json".to_string()
     } else {
         format!("{folder}/page.json")
     };
-    let files = vec![("page.json".to_string(), m.to_string().into_bytes())];
     let stored = crate::page_publish::store_files(&layout(), space, &files, 0).unwrap();
     let published = w
         .store
@@ -98,6 +137,8 @@ fn publish_in(w: &World, space: &str, owner: &str, folder: &str, title: &str, m:
             bytes_total: 1,
             asset_count: 0,
             clean_report: "{}",
+            published_by: None,
+            made_from: None,
         })
         .unwrap();
     // The card is made in a later second than the publish, as with a person in between.
@@ -106,9 +147,6 @@ fn publish_in(w: &World, space: &str, owner: &str, folder: &str, title: &str, m:
         "UPDATE page_versions SET created_at = created_at - 60 WHERE page_id = ?1",
         [&published.page_id],
     );
-    if let Some(data) = m["dataFolder"].as_str() {
-        holds(&published.page_id, &format!("{folder}/{data}"));
-    }
     published.page_id
 }
 
@@ -228,12 +266,13 @@ fn ended(
         app,
         button,
         values,
+        at,
     }) = parse(&to_args(args))
     else {
         panic!("not a press")
     };
     let place = place(&w.store, RUN).unwrap();
-    let page = find(apps(&w.store, &place).unwrap(), &app).unwrap();
+    let (page, _) = shared::find(&w.store, &place, &app).unwrap();
     let begun = w
         .store
         .begin_app_call(&NewCall {
@@ -243,7 +282,7 @@ fn ended(
             user_id: LOCAL_USER_ID,
             action: &button,
             key: Some(&press_key(RUN, call_id)),
-            input_sha256: &press_hash(&app, &button, &values),
+            input_sha256: &press_hash(&app, &button, &values, at.as_ref()),
             input_bytes: 1,
             agent_run: Some(RUN),
         })
@@ -371,7 +410,8 @@ fn arguments_are_app_button_values_and_query_and_nothing_else() {
         Ok(Request::Press {
             app: CASH.into(),
             button: "add".into(),
-            values: Map::new()
+            values: Map::new(),
+            at: None
         })
     );
 }
@@ -440,7 +480,7 @@ fn an_app_is_found_by_folder_path_id_then_title() {
     publish_app(&w, "apps/x", "Same", &m);
     publish_app(&w, "apps/y", "SAME", &m);
     let place = place(&w.store, RUN).unwrap();
-    let find = |name: &str| find(apps(&w.store, &place).unwrap(), name).map(|p| p.page_id);
+    let find = |name: &str| shared::find(&w.store, &place, name).map(|(p, _)| p.page_id);
     for name in [
         CASH,
         "./apps/petty-cash/",
@@ -466,6 +506,28 @@ fn an_app_is_found_by_folder_path_id_then_title() {
             find(name).unwrap_err().ours.starts_with("app_not_found: "),
             "{name}"
         );
+    }
+}
+
+/// FA-R103: an app made of files is also named by the path of its page.
+#[test]
+fn an_app_made_of_files_is_found_by_the_path_of_app_blocks() {
+    let w = desk(&[]);
+    let id = publish_app(&w, "apps/todo", "My list", &manifest(cash_actions()));
+    sql(
+        &w,
+        "UPDATE pages SET path = 'apps/todo/app.blocks' WHERE page_id = ?1",
+        [&id],
+    );
+    let place = place(&w.store, RUN).unwrap();
+    for name in [
+        "apps/todo/app.blocks",
+        "./apps/todo/app.blocks",
+        "/workspace/apps/todo/app.blocks",
+        "apps/todo",
+    ] {
+        let found = shared::find(&w.store, &place, name).map(|(p, _)| p.page_id);
+        assert_eq!(found.as_ref(), Ok(&id), "{name}");
     }
 }
 
@@ -501,11 +563,7 @@ async fn reading_an_app_gives_its_buttons_and_data_and_writes_no_row() {
 
 fn cash(w: &World) -> Published {
     let place = place(&w.store, RUN).unwrap();
-    published(
-        &w.store,
-        find(apps(&w.store, &place).unwrap(), CASH).unwrap(),
-    )
-    .unwrap()
+    shared::open(&w.store, &place, CASH).unwrap()
 }
 
 #[test]
@@ -527,7 +585,7 @@ fn a_long_button_list_gives_names_and_where_to_read_the_rest() {
         );
     }
     publish_app(&w, CASH, "Petty cash", &manifest(Value::Object(actions)));
-    let answer = answer::read(&cash(&w), json!({}), None);
+    let answer = answer::read(&cash(&w), json!({}), None, None);
     assert!(
         answer.ours.contains("the file under `buttonsIn`")
             && answer
@@ -542,6 +600,18 @@ fn a_long_button_list_gives_names_and_where_to_read_the_rest() {
         answer.app
     );
     assert!(!answer.app.contains("maxLength"));
+
+    // An app made of files has its values in `actions.sql`, not in the file it is named by.
+    let mut made_of_files = cash(&w);
+    made_of_files.page.path = "apps/petty-cash/app.blocks".into();
+    let answer = answer::read(&made_of_files, json!({}), None, None);
+    assert!(
+        answer
+            .app
+            .contains(r#""buttonsIn":"apps/petty-cash/actions.sql""#),
+        "{}",
+        answer.app
+    );
 }
 
 #[test]
@@ -550,23 +620,29 @@ fn data_over_16_kib_is_cut_and_says_where_the_rest_is() {
     let mut app = cash(&w);
     // `{"a":"…"}` is 8 bytes around the text.
     let of = |bytes: usize| json!({ "a": "x".repeat(bytes - 8) });
-    let whole = answer::read(&app, of(answer::MAX_DATA_BYTES), None).app;
+    let whole = answer::read(&app, of(answer::MAX_DATA_BYTES), None, None).app;
     assert!(whole.contains(r#""data":{"a":"x"#) && !whole.contains("cut to"));
-    let cut = answer::read(&app, of(answer::MAX_DATA_BYTES + 1), None).app;
+    let cut = answer::read(&app, of(answer::MAX_DATA_BYTES + 1), None, None).app;
     assert!(
         cut.contains("cut to the first 16384 of 16385 bytes"),
         "{cut}"
     );
     assert!(cut.contains("the rest is in the file apps/petty-cash/snapshot.json"));
     // A limit inside a character keeps the character out.
-    let wide = answer::read(&app, json!({ "a": format!("x{}", "é".repeat(9000)) }), None).app;
+    let wide = answer::read(
+        &app,
+        json!({ "a": format!("x{}", "é".repeat(9000)) }),
+        None,
+        None,
+    )
+    .app;
     assert!(
         wide.contains("cut to the first 16383 of"),
         "{}",
         &wide[..900]
     );
     app.manifest.snapshot = None;
-    let cut = answer::read(&app, of(20_000), None).app;
+    let cut = answer::read(&app, of(20_000), None, None).app;
     assert!(cut.contains("no snapshot file that holds the rest"));
 }
 
@@ -632,7 +708,7 @@ fn a_whole_number_passes_although_the_machine_sends_it_as_a_decimal() {
     let Request::Press { values, .. } = parse(&to_args(&delete(5))).unwrap() else {
         panic!()
     };
-    let press = check_press(&w.store, &place, "c1", CASH, "delete_row", &values).unwrap();
+    let press = check_press(&w.store, &place, "c1", CASH, "delete_row", &values, None).unwrap();
     assert_eq!(press.input["row"].to_string(), "5");
 }
 
@@ -1055,6 +1131,7 @@ async fn a_press_runs_on_no_other_machine() {
         CASH,
         "add",
         &json!({ "amount": 1 }).as_object().unwrap().clone(),
+        None,
     )
     .unwrap();
     let args = to_args(&add(1));
@@ -1164,12 +1241,25 @@ async fn a_dropped_press_ends_its_row() {
 
 // ---- the answer (UA-R34 to UA-R36) ------------------------------------------------------------
 
+#[tokio::test]
+async fn a_repeat_of_a_press_whose_input_was_deleted_says_so() {
+    let w = with_cash(&[]);
+    let ok = Reply::ok(json!({}));
+    let row = ended(&w, "c1", &add(5), true, status::OK, &ok);
+    let page = row.page_id.unwrap();
+    crate::page_calls::forget_calls_in(&w.store.pages_conn().unwrap(), &page).unwrap();
+    let (text, failed) = execute(&w, "c1", add(5)).await;
+    assert!(failed, "{text}");
+    assert!(text.contains("what it sent is deleted"), "{text}");
+    assert!(!text.contains("nothing was pressed"), "{text}");
+}
+
 #[test]
 fn a_press_that_works_answers_with_the_result_and_the_new_data() {
     let w = with_cash(&[]);
     let ok = |call: &str, body: Value| {
         let row = ended(&w, call, &add(5), true, status::OK, &Reply::ok(body));
-        answer::pressed(&row, Some("apps/petty-cash/snapshot.json"))
+        answer::pressed(&row, Some("apps/petty-cash/snapshot.json"), false)
     };
     let both = ok(
         "c1",
@@ -1201,7 +1291,7 @@ fn each_failure_starts_with_its_code_and_says_what_may_have_happened() {
     let mut fail = |sent: bool, status: &'static str, reply: Reply| {
         n += 1;
         let row = ended(&w, &format!("c{n}"), &add(5), sent, status, &reply);
-        answer::pressed(&row, None)
+        answer::pressed(&row, None, false)
     };
     for code in [
         "handler_exit",
@@ -1249,7 +1339,7 @@ fn what_the_logic_printed_comes_with_the_failure() {
     let own = Reply::error(422, "X", "app_error", "m").with("appCode", json!("no_money"));
     let mut row = ended(&w, "c0", &add(5), true, status::APP_ERROR, &own);
     row.stderr_tail = Some("Traceback: line 3".to_string());
-    let told = answer::pressed(&row, None);
+    let told = answer::pressed(&row, None, false);
     assert!(
         told.app.starts_with(r#"{"code":"no_money""#),
         "{}",
@@ -1272,13 +1362,48 @@ fn what_the_logic_printed_comes_with_the_failure() {
         &reply,
         Some("KeyError: 'row'"),
     );
-    let told = answer::pressed(&w.store.app_call(&row.call_id).unwrap().unwrap(), None);
+    let told = answer::pressed(
+        &w.store.app_call(&row.call_id).unwrap().unwrap(),
+        None,
+        false,
+    );
     assert!(told.ours.ends_with("printed as error:"), "{}", told.ours);
     let text = told.text(&w.store, SESSION, RUN);
     assert!(
         text.starts_with("handler_exit: ") && text.contains("KeyError: 'row'"),
         "{text}"
     );
+}
+
+#[test]
+fn a_shared_apps_failure_says_and_prints_only_what_the_persons_reply_does() {
+    let w = with_cash(&[]);
+    let mut n = 0;
+    let mut told = |status: &'static str, reply: Reply| {
+        n += 1;
+        let row = ended(&w, &format!("c{n}"), &add(5), true, status::RUNNING, &reply);
+        finish(&w, &row.call_id, status, &reply, Some("secret line"));
+        let row = w.store.app_call(&row.call_id).unwrap().unwrap();
+        answer::pressed(&row, None, true)
+    };
+    let failure = |code: &str| Reply::error(422, "X", code, "no column `do this`");
+    for (status, reply) in [
+        (status::APP_ERROR, failure("app_error")),
+        (status::TIMEOUT, failure("handler_timeout")),
+        (status::FAILED, failure("output_too_large")),
+    ] {
+        let told = told(status, reply);
+        assert!(!told.app.contains("secret line"), "{}", told.app);
+        assert!(!told.ours.contains("do this"), "{}", told.ours);
+    }
+    // A bad exit: the person is shown the printed lines too.
+    for code in ["handler_exit", "handler_bad_output"] {
+        let reply = failure(code).with("stderrTail", json!("secret line"));
+        let told = told(status::FAILED, reply);
+        assert!(told.app.ends_with("secret line"), "{}", told.app);
+        assert!(told.app.starts_with("no column `do this`"), "{}", told.app);
+        assert!(!told.ours.contains("do this"), "{}", told.ours);
+    }
 }
 
 #[test]
@@ -1294,7 +1419,11 @@ fn a_row_cut_short_by_a_restart_tells_which_side_it_was_on() {
             &Reply::ok(json!({})),
         );
         w.store.fail_running_app_calls(0).unwrap();
-        let told = answer::pressed(&w.store.app_call(&row.call_id).unwrap().unwrap(), None);
+        let told = answer::pressed(
+            &w.store.app_call(&row.call_id).unwrap().unwrap(),
+            None,
+            false,
+        );
         assert!(
             told.ours.starts_with("machine_unavailable: "),
             "{}",
@@ -1334,6 +1463,39 @@ fn the_longest_wait_is_under_what_the_machine_waits() {
     let press = Duration::from_secs(vam_spec::app_manifest::DEFAULT_CALL_MAX_SECS + 10);
     let around = Duration::from_secs(60);
     assert!(line + press + around < vam_runtime::pep::MAX_HOST_TOOL_TIMEOUT);
+    // A shared app (team-apps TA-R108): 15 s in the line from joining, then maybe the start of
+    // its machine, which waits this long for its guest, then the press.
+    let start = Duration::from_secs(10);
+    assert!(HEAD_WAIT + start + press + around < vam_runtime::pep::MAX_HOST_TOOL_TIMEOUT);
+    // A publish to a shared app (TA-R138): the same line and start, then the first word to the
+    // machine, the check, the look, the trial and the prepare, each with the time the guest has to
+    // end it and vamd's grace.
+    use vam_spec::app_core::CoreAsk;
+    let data_folder = String::new;
+    let check = CoreAsk::Check { old: None }.limit();
+    let asks = [
+        check,
+        check,
+        CoreAsk::Look {
+            data_folder: data_folder(),
+            at: None,
+        }
+        .limit(),
+        CoreAsk::Trial {
+            data_folder: data_folder(),
+            copy_folder: data_folder(),
+            at: None,
+        }
+        .limit(),
+        CoreAsk::Prepare {
+            data_folder: data_folder(),
+            at: None,
+        }
+        .limit(),
+    ];
+    let around_each = Duration::from_secs(1) + crate::app_call::GUEST_GRACE;
+    let publish: Duration = asks.iter().map(|limit| *limit + around_each).sum();
+    assert!(HEAD_WAIT + start + publish + around < vam_runtime::pep::MAX_HOST_TOOL_TIMEOUT);
     // A question ends before a press next in line gives up (UA-R85), and before the longest press.
     assert!(vam_spec::app_ask::ASK_LIMIT < super::ask::MACHINE_WAIT);
     assert!(super::ask::MACHINE_WAIT < HEAD_WAIT);
@@ -1459,4 +1621,118 @@ fn an_old_table_is_upgraded_twice_without_loss() {
     let kept = w.store.app_call(&row.call_id).unwrap().unwrap();
     assert!(!kept.by_agent);
     assert_eq!((kept.status, kept.action), (row.status, row.action));
+}
+
+/// FA-R127: a default asks for no card of its own, and every card of `use_app` itself stays.
+#[test]
+fn an_app_call_keeps_the_cards_of_use_app_and_drops_the_defaults() {
+    use vam_spec::v1::ToolDefault;
+    for default in [ToolDefault::Ask, ToolDefault::Deny] {
+        let w = desk_defaulting(default);
+        publish_app(&w, CASH, "Petty cash", &manifest(cash_actions()));
+        assert_allowed(&intent(&w, "list", json!({})));
+        assert_allowed(&intent(&w, "free", add(1)));
+        let row = crate::security::permissions_mode_tests::rows(&w.store)
+            .pop()
+            .unwrap();
+        assert_eq!(row.deciding_scope, "platform", "{default:?}");
+        assert_eq!(row.deciding_rule, crate::every_agent::RULE);
+
+        // A button marked to ask.
+        card(&w, &intent(&w, "ask", delete(1)));
+        let row = crate::security::permissions_mode_tests::rows(&w.store)
+            .pop()
+            .unwrap();
+        assert_eq!(row.disposition, "asked");
+        // The app's own button asks: no rule of the agent does.
+        assert_eq!(row.deciding_rule, crate::every_agent::RULE, "{default:?}");
+
+        // Someone else's words in the chat.
+        flag(&w);
+        assert_asks(&intent(&w, "words", add(2)));
+
+        // A yes given for another version.
+        let w = desk_defaulting(default);
+        publish_app(&w, CASH, "Petty cash", &manifest(cash_actions()));
+        let asked = card(&w, &intent(&w, "first", delete(1)));
+        approve(&w, &asked);
+        publish_app(&w, CASH, "Petty cash", &manifest(cash_actions()));
+        sql(
+            &w,
+            "UPDATE page_versions SET created_at = (SELECT MAX(created_at) + 1 FROM approvals) \
+             WHERE version = ?1",
+            [2],
+        );
+        assert_asks(&intent(&w, "again", delete(1)));
+
+        let w = desk_defaulting(default);
+        publish_app(&w, CASH, "Petty cash", &manifest(cash_actions()));
+        save(&w, RULE, "deny");
+        denied(&intent(&w, "denied", add(1)));
+    }
+}
+
+/// TA-R173: an agent is refused before any card, whatever its rule says, also for its owner, and
+/// reads the mark on the button.
+#[tokio::test]
+async fn an_approvers_only_button_is_never_pressed_by_an_agent() {
+    let mut actions = cash_actions();
+    actions["approve"] = json!({ "askFirst": true, "approversOnly": true, "input": {} });
+    for rule in [Allow, Ask] {
+        let w = desk(&[(RULE, rule)]);
+        publish_app(&w, CASH, "Petty cash", &manifest(actions.clone()));
+        for values in [json!({}), json!({ "no_such_value": 1 })] {
+            let press = json!({ "app": CASH, "button": "approve", "values": values });
+            // Twice: a repeat of the call is told the same.
+            for _ in 0..2 {
+                let (answer, failed) = call(&w, "c1", press.clone()).await;
+                assert!(failed, "{answer}");
+                assert_eq!(
+                    answer,
+                    "approvers_only: a person must press this button in the app; \
+                     nothing was pressed"
+                );
+            }
+        }
+        assert_eq!(rows(&w), 0);
+        assert_eq!(count(&w, "SELECT COUNT(*) FROM hitl_pending"), 0);
+    }
+    let w = desk(&[(RULE, Allow)]);
+    publish_app(&w, CASH, "Petty cash", &manifest(actions));
+    let (answer, _) = call(&w, "r1", json!({ "app": CASH })).await;
+    assert_eq!(
+        answer.matches(r#""approversOnly":true"#).count(),
+        1,
+        "{answer}"
+    );
+}
+
+/// TA-R172: a press over the limit of refused ones leaves no row, and the agent is still told
+/// that nothing was pressed.
+#[tokio::test]
+async fn a_refused_press_over_the_limit_says_that_nothing_was_pressed() {
+    let w = with_cash(&[]);
+    let reply = Reply::error(403, "PermissionDenied", "approvers_only", "no");
+    for i in 0..30 {
+        let id = format!("old{i}");
+        let row = ended(&w, &id, &add(5), true, status::RUNNING, &reply);
+        finish(&w, &row.call_id, status::REFUSED, &reply, None);
+    }
+    assert_allowed(&intent(&w, "c1", add(5)));
+    let turn = crate::app_queue::queues()
+        .call_turn(&space(&w))
+        .await
+        .unwrap();
+    let (answer, ()) = tokio::join!(execute(&w, "c1", add(5)), async {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        w.store
+            .update_observed_state(SESSION, ObservedState::Terminating)
+            .unwrap();
+        drop(turn);
+    });
+    assert_eq!(
+        answer.0,
+        "run_ended: the run was stopped or has ended; nothing was pressed"
+    );
+    assert_eq!(rows(&w), 30);
 }

@@ -201,6 +201,9 @@ pub struct RunRec {
 
 #[derive(Debug, Default)]
 struct Ctx {
+    /// The trial's run was stopped for its cost, and when the stop was last sent.
+    cost_stop: Option<&'static str>,
+    stop_sent: Option<Instant>,
     /// Unix seconds when the scenario began: a grant made after it is the scenario's own, even
     /// when it points at a Space no run of the scenario ran in (a NEW workspace).
     started_unix: i64,
@@ -342,6 +345,10 @@ pub struct Engine {
     grid: Option<(String, Value)>,
     /// A chat of this scenario set the grid's switch itself, so its value won.
     grid_pinned: bool,
+    /// `--stop-run-usd` in micro-USD: a run that costs this much is stopped.
+    run_stop_micro: Option<i64>,
+    /// With a guarded task: the dearest one call can be.
+    call_bound: Option<crate::bench::CallBound>,
     /// Real models the node allows besides `mock-model` (a bench selection).
     extra_models: Vec<String>,
     /// What `{{advisorModel}}` becomes in pieces and `set-node` steps (HH-R144): the live check's
@@ -373,6 +380,8 @@ pub struct Engine {
     node_reader_touched: bool,
     /// The `nodeEnv` the running vamd was started with; a scenario with another one restarts it.
     node_env_applied: std::collections::BTreeMap<String, String>,
+    /// The run's `--out` folder: `node-script` steps get it as `VAM_OUT`.
+    run_dir: Option<std::path::PathBuf>,
     /// The folders under the node's `suspend/` when the scenario started; the suspend steps look
     /// only at folders made since.
     suspend_baseline: Vec<std::path::PathBuf>,
@@ -426,6 +435,7 @@ impl Engine {
             node_gateway_touched: false,
             node_reader_touched: false,
             node_env_applied: std::collections::BTreeMap::new(),
+            run_dir: None,
             suspend_baseline: Vec::new(),
             model_provider: None,
             mode_override: None,
@@ -435,7 +445,49 @@ impl Engine {
             marketplace_root: None,
             marketplace_server: None,
             verbatim_chat: false,
+            run_stop_micro: None,
+            call_bound: None,
         }
+    }
+
+    /// Stops a run through the node once its trial's calls cost this much (`--stop-run-usd`).
+    pub fn set_run_stop(&mut self, limit_micro: Option<i64>) {
+        self.run_stop_micro = limit_micro;
+    }
+
+    /// Also stops a run while two more calls could still pass what one run may cost.
+    pub fn set_call_bound(&mut self, bound: Option<crate::bench::CallBound>) {
+        self.call_bound = bound;
+    }
+
+    /// What the last trial may have been billed that no record shows: one uncached call, when a
+    /// run of it did not end by itself. 0 without a bound.
+    pub fn unrecorded_micro(&self) -> i64 {
+        let cut = self
+            .ctx
+            .runs
+            .iter()
+            .any(|r| r.state != "RUN_STATE_SUCCEEDED");
+        match &self.call_bound {
+            Some(b) if cut => b.next_call_micro(&self.run_inputs(), true),
+            _ => 0,
+        }
+    }
+
+    fn run_inputs(&self) -> Vec<crate::usage::RunInput<'_>> {
+        self.ctx
+            .runs
+            .iter()
+            .map(|r| crate::usage::RunInput {
+                events: &r.events,
+                ..Default::default()
+            })
+            .collect()
+    }
+
+    /// Why the last trial's run was stopped for its cost (`stop-run-usd` or `cost-missing`).
+    pub fn cost_stop(&self) -> Option<&'static str> {
+        self.ctx.cost_stop
     }
 
     /// Chat text is sent as written (a bench slice run, BB2).
@@ -701,6 +753,11 @@ impl Engine {
             ..Ctx::default()
         };
         self.deadline = Instant::now() + self.cfg.scenario_budget;
+    }
+
+    /// Sets the run's `--out` folder.
+    pub fn set_run_dir(&mut self, dir: std::path::PathBuf) {
+        self.run_dir = Some(dir);
     }
 
     /// Gives the next scenario this budget instead of the configured one (an image build takes
@@ -1082,7 +1139,9 @@ impl Engine {
                 "fontHeading": "Hanken Grotesk", "fontMono": "IBM Plex Mono",
                 "radius": "8px", "spaceS": "8px", "spaceM": "16px", "spaceL": "32px"
             },
-            "locked": []
+            "locked": [],
+            // Left out, the node keeps the rules (full-apps FA-R201).
+            "appRules": ""
         });
         match self.api.put("/v1/node/theme", &default) {
             Ok(r) if r.ok() || matches!(r.status, 404 | 405) => {}
@@ -1287,6 +1346,16 @@ impl Engine {
                 &format!("/v1/runs/{}/events?after={cursor}", seg(&run_id)),
             )
             .map_err(conn)?;
+        if !r.ok() && self.run_stop_micro.is_some() {
+            // Without the events the cost can't be watched: the trial ends, which cancels it.
+            self.ctx.cost_stop = Some("cost-missing");
+            self.stop_run(i);
+            return Err(Fail::new(
+                Class::Harness,
+                "run events readable",
+                format!("GET run events -> {} {}", r.status, r.body),
+            ));
+        }
         if r.ok() {
             let v = r.json();
             let rec = &mut self.ctx.runs[i];
@@ -1300,7 +1369,45 @@ impl Engine {
                 rec.events.push(e);
             }
         }
+        self.watch_cost(i);
         Ok(())
+    }
+
+    /// `--stop-run-usd`: adds up the trial's calls as the rows will and stops run `i` past the
+    /// limit. Every read of the run's events comes through here, far more often than every 10 s;
+    /// the stop itself is sent again only after 10 s.
+    fn watch_cost(&mut self, i: usize) {
+        let Some(limit) = self.run_stop_micro else {
+            return;
+        };
+        if is_terminal(&self.ctx.runs[i].state) {
+            return;
+        }
+        let bound = self.call_bound.as_ref();
+        let Some(reason) = crate::bench::run_stop_reason(&self.run_inputs(), limit, bound) else {
+            return;
+        };
+        self.ctx.cost_stop = Some(reason);
+        if self
+            .ctx
+            .stop_sent
+            .is_none_or(|t| t.elapsed() >= Duration::from_secs(10))
+        {
+            eprintln!("vam-e2e run: stopping the run ({reason})");
+            self.stop_run(i);
+        }
+    }
+
+    /// `POST /v1/runs/{id}/stop`. A stop the node is slow to answer goes on without the caller.
+    fn stop_run(&mut self, i: usize) {
+        self.ctx.stop_sent = Some(Instant::now());
+        let key = self.run_key(i);
+        let path = format!("/v1/runs/{}/stop", seg(&self.ctx.runs[i].run_id));
+        match self.api.post_as(key.as_deref(), &path, &json!({})) {
+            Ok(r) if r.ok() => {}
+            Ok(r) => eprintln!("vam-e2e run: stop -> {} {}", r.status, r.body),
+            Err(_) => eprintln!("vam-e2e run: the node did not answer the stop yet"),
+        }
     }
 
     fn wait_for(
@@ -3286,10 +3393,13 @@ impl Engine {
         };
         let want_absent = f.absent == Some(true);
         let equals = f.equals.clone();
+        let contains = f.contains.clone();
         let what = if want_absent {
             format!("file {path} absent")
         } else if let Some(eq) = &equals {
             format!("file {path} equals {eq:?}")
+        } else if let Some(text) = &contains {
+            format!("file {path} contains {text:?}")
         } else {
             format!("file {path} present")
         };
@@ -3335,7 +3445,7 @@ impl Engine {
                 } else {
                     Probe::Pending
                 }
-            } else if present {
+            } else if present && contains.as_deref().is_none_or(|t| r.body.contains(t)) {
                 Probe::Met
             } else {
                 Probe::Pending
@@ -3388,6 +3498,7 @@ impl Engine {
             Step::NodeFilesLack(n) => self.node_files_lack(n),
             Step::BrokerFilesLack(n) => self.broker_files_lack(n),
             Step::SpaceOfApp(a) => self.space_of_app(a),
+            Step::PlaceOfApp(a) => self.place_of_app(a),
             Step::CopiesKey(k) => self.copies_key(k),
             Step::CopiesSettings(c) => self.copies_settings(c),
             Step::CopiesStorage(c) => self.copies_storage(c),
@@ -3398,6 +3509,7 @@ impl Engine {
             Step::WaitSuspended(w) => self.wait_suspended(w),
             Step::WaitPool(w) => self.wait_pool(w),
             Step::Flood(f) => self.flood(f),
+            Step::Together(t) => self.together(t),
             Step::SetNode(n) => self.set_node(n),
             Step::FireTrigger(f) => self.fire_trigger(f),
             Step::NodeNotify(x) => self.node_notify(x),
@@ -3684,12 +3796,14 @@ fn get_path<'a>(v: &'a Value, path: &str) -> Option<&'a Value> {
     for seg in path.split('.') {
         cur = match cur {
             Value::Object(m) => m.get(seg)?,
-            // `key=value` picks the element of an array whose `key` is the string `value`
-            // (`status.base.runtimes.name=python.version`).
+            // `key=value` picks the element of an array whose `key` is the string or number
+            // `value` (`status.base.runtimes.name=python.version`, `versions.version=3`).
             Value::Array(a) => match seg.split_once('=') {
-                Some((k, want)) => a
-                    .iter()
-                    .find(|e| e.get(k).and_then(Value::as_str) == Some(want))?,
+                Some((k, want)) => a.iter().find(|e| match e.get(k) {
+                    Some(Value::String(s)) => s == want,
+                    Some(Value::Number(n)) => n.to_string() == want,
+                    _ => false,
+                })?,
                 None => a.get(seg.parse::<usize>().ok()?)?,
             },
             _ => return None,

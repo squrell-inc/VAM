@@ -698,6 +698,18 @@ pub fn standard_base_ref() -> Option<vam_spec::v1::ResourceRef> {
         .and_then(|b| vam_spec::image_ref::short_to_ref(&b.name).ok())
 }
 
+/// The node's own image, for a machine without an agent (team-apps TA-R12): the standard base,
+/// as a newly released agent gets it, else the image the node boots by default. Never the
+/// recorded legacy default, which is for agent versions released before images. `None` when the
+/// node holds no images at all.
+pub(crate) fn own_image_ref() -> Option<vam_spec::v1::ResourceRef> {
+    standard_base_ref().or_else(|| {
+        held_bases()
+            .first()
+            .and_then(|b| vam_spec::image_ref::short_to_ref(&b.name).ok())
+    })
+}
+
 /// The image a run of `agent` boots, as a held image's short name (`vam/node:1`).
 ///
 /// An agent version names one in `image_ref`; a version released before images names none and
@@ -1085,7 +1097,7 @@ mod node_base_tests {
             format!(
                 r#"{{"name": "vam/base:2", "version": "2", "digest": "sha256:{HEX}",
                 "runtimes": {{"python": "3.13.5"}},
-                "tools": {{"vamDoc": "sha256:{HEX}", "vamDocRender": "", "pdfium": "", "vamAsk": ""}}}}"#
+                "tools": {{"vamDoc": "sha256:{HEX}", "vamDocRender": "", "pdfium": "", "vamAsk": "", "vamApp": ""}}}}"#
             ),
         )
         .expect("write");

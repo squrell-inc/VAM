@@ -18,6 +18,7 @@ use super::machine::{own_people, rows_of_people, sync_dir};
 use super::source::Set;
 use super::Step;
 use crate::agent_access::{AccessMode, Visibility};
+use crate::app_place::make_place_in;
 use crate::copies::records::{signed, to_json, AppWrite, SetWrite, Written};
 use crate::copies::restored::{AppNote, RestoreRow};
 use crate::copies::{random_name, restored};
@@ -109,10 +110,14 @@ fn remove_others(dir: &Path, keep: &BTreeSet<std::path::PathBuf>) -> io::Result<
     Ok(())
 }
 
-/// Makes each workspace's files from the published files of its apps (DS-R716).
+/// Makes each workspace's files from the published files of its apps (DS-R716). An app's own place
+/// gets none: it had only the lists of its versions (team-apps TA-R6).
 pub(super) fn make_workspaces(layout: &Drive9Layout, plan: &Plan<'_>) -> io::Result<()> {
     let mut spaces: BTreeMap<&str, Vec<ManifestFile>> = BTreeMap::new();
-    for (_, back) in plan.back() {
+    let in_workspaces = plan
+        .back()
+        .filter(|(_, back)| !back.list.workspace.app_place);
+    for (_, back) in in_workspaces {
         let space = back.list.workspace.space_id.as_str();
         let files = spaces.entry(space).or_default();
         let Some(stored) = &back.stored else { continue };
@@ -120,6 +125,9 @@ pub(super) fn make_workspaces(layout: &Drive9Layout, plan: &Plan<'_>) -> io::Res
             .map_err(io::Error::other)?;
         let root = crate::page_publish::root_of(&back.list.page.path);
         for file in pinned.files {
+            if crate::page_publish::stays_out_of_workspace(&back.list.page.path, &file.path) {
+                continue;
+            }
             let path = format!("workspace/{root}{}", file.path);
             // Two apps may share a file when one's folder lies in the other's.
             if !files.iter().any(|known| known.path == path) {
@@ -374,6 +382,12 @@ impl Rows<'_> {
 
     fn workspace(&self, list: &AppList, all: &[&AppList]) -> rusqlite::Result<()> {
         let space = &list.workspace;
+        // An app's own place is made as the move made it: no agent and no App, whatever the list
+        // says of the agent of the page (team-apps TA-R24).
+        if space.app_place {
+            let (id, owner) = (&space.space_id, &space.owner_user_id);
+            return make_place_in(self.tx, id, owner, &list.page.page_id);
+        }
         let created = all.iter().map(|list| list.page.created_at).min();
         // Only a workspace that a program or a person made by itself has a key or an App.
         let via = match (&space.app, &space.ref_key) {
@@ -411,8 +425,8 @@ impl Rows<'_> {
         tx.execute(
             "INSERT INTO pages (page_id, owner_user_id, space_id, path, kind, title, size,
                 refresh_note, agent_urn, agent_version, current_version, created_at, updated_at,
-                seq, template_scope, audience)
-             VALUES (?1, ?2, ?3, ?4, 'app', ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                seq, template_scope, audience, org_level)
+             VALUES (?1, ?2, ?3, ?4, 'app', ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
             params![
                 page.page_id,
                 page.owner_user_id,
@@ -428,7 +442,8 @@ impl Rows<'_> {
                 page.updated_at,
                 i64::try_from(seq).unwrap_or(i64::MAX),
                 page.template_scope,
-                page.audience
+                page.audience,
+                page.org_level
             ],
         )?;
         if let Some(stored) = &back.stored {
@@ -446,23 +461,34 @@ impl Rows<'_> {
                 ],
             )?;
         }
+        // A list without levels opens nothing: the app comes back for its owner (TA-R61). No
+        // notice is sent for a restore (TA-R60).
         for user in &page.audience_user_ids {
             tx.execute(
-                "INSERT INTO page_audience_users (page_id, user_id, added_at) VALUES (?1, ?2, ?3)",
-                params![page.page_id, user, self.now],
+                "INSERT INTO page_audience_users (page_id, user_id, added_at, level, approver)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    page.page_id,
+                    user,
+                    self.now,
+                    page.audience_levels.get(user),
+                    page.approvers.contains(user)
+                ],
             )?;
         }
         tx.execute(
             "INSERT INTO data_sets (data_set_id, page_id, owner_user_id, space_id, folder, state,
-                state_since, created_at)
-             VALUES (?1, ?1, ?2, ?3, ?4, 'safe', ?5, ?6)",
+                state_since, created_at, change_no)
+             VALUES (?1, ?1, ?2, ?3, ?4, 'safe', ?5, ?6, ?7)",
             params![
                 page.page_id,
                 page.owner_user_id,
                 list.workspace.space_id,
                 list.data_set.folder,
                 now_ms(),
-                list.data_set.created_at
+                list.data_set.created_at,
+                // In seconds, which is above any count of changes (team-apps TA-R54).
+                self.now
             ],
         )?;
         tx.execute(

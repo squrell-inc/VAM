@@ -3,6 +3,7 @@ title: Host API
 description: The HTTP API of vamd, its auth, rate limits, paging, errors and the OpenAPI file.
 status: shipped
 proves:
+  - an-admin-writes-the-companys-rules-for-apps
   - deleting-a-workspace-with-app-data-needs-a-choice
   - email-username-signs-in-in-any-letter-case
   - new-user-gets-a-generated-id-it-cannot-choose
@@ -55,6 +56,10 @@ proves:
   - member-enters-an-api-key-and-a-listing-skill-uses-it-without-holding-it
   - crates/vam-orchestrator/src/api/connectors.rs::every_api_key_refusal_is_a_fixed_text_that_never_quotes_the_key
   - crates/vam-orchestrator/src/api/connectors.rs::an_api_key_is_stored_pinned_to_the_filled_hosts_and_shown_nowhere
+  - memory-routes-refuse-what-they-do-not-take
+  - a-person-sees-what-every-agent-keeps
+  - a-person-corrects-a-memory
+  - a-person-deletes-a-memory-and-its-message
 ---
 
 `vamd` serves a JSON API under `/v1`, over TLS by default (see [Host daemon](/orchestrator/overview/)).
@@ -78,6 +83,7 @@ request and response shapes, is the OpenAPI file the node serves.
 | Runs | `/v1/runs` (an agent or playbook by reference only: `inlineAgent` and `inlinePlaybook` are refused with 400, so save with `PUT /v1/agents` or `PUT /v1/playbooks` first), and `messages`, `stop`, `cancel`, `events`, `status` under `/v1/runs/{id}` |
 | Stream | `GET /v1/stream`: one resumable server-sent event stream of the caller's own runs (see [Live event stream](/orchestrator/stream/)) |
 | Apps | `/v1/apps`, `/v1/apps/{id}`, `/v1/apps/{id}/deactivate` (see [Apps](#apps)) |
+| Memories | `GET` and `DELETE /v1/me/memories`, `PATCH` and `DELETE /v1/me/memories/{id}`: the caller's own memories, scope `runs:write`, never an App key (see [Your memories](/hosted/memory/#your-memories)) |
 | Approvals | `/v1/approvals`, `/v1/approvals/{id}/decide`. A background job's review gate takes APPROVED (Apply), REJECTED (Discard) or SUBMITTED with `response` `{choice: "changes", message}` (Ask for changes; message up to 8 KiB, response up to 16 KiB); see [Workflow](/runtime/workflow/) |
 | Secrets | `/v1/secrets`, `/v1/org/secrets` |
 | Node | `/v1/health`, `/v1/node` |
@@ -107,6 +113,8 @@ cross-user read is a 404, the same as a missing row. See
 
 The six writes of [Agent access](/orchestrator/agent-access/) replay: the same `Idempotency-Key` and the same request from the same user return the first answer byte for byte and change nothing again; the same key with another request is a 409. The key is 1 to 255 printable characters and is kept for 24 hours.
 
+The three writes of `/v1/me/memories` replay too, in the memory service: the same key and the same request change nothing again and give the first result, a `PATCH` the fact it made as it is now (404 once that is gone), a `DELETE` the first count. The same key with another request is a new call, not a 409.
+
 ## Rate limits
 
 Limits are on by default (`api/rate_limit.rs:60-72`):
@@ -132,6 +140,8 @@ row does not shift the next page (tests
 `skills_page_newest_first_and_a_new_release_does_not_shift_the_next_page`). A bad `pageSize`, or
 a `pageToken` from another list, is a 400.
 
+`GET /v1/me/memories` gives at most 100 rows a page (more counts as 100), has `nextPageToken` at the top level of the answer, and refuses a bad `pageSize` or `pageToken` with `memory_bad_request`.
+
 ## Errors
 
 Each error type maps to one status in `api/error.rs:37-250`: 400 bad request, 401 and 403 auth,
@@ -141,6 +151,8 @@ node cannot take the call, 504 a stop still settling.
 A refusal that has a fix adds optional `denial` (the first) and `denials` (the list) to the error body. The message text is unchanged. Most errors have neither. See [Denials and fixes](/orchestrator/denials/).
 
 A refusal's `decisionRef` is answered through `POST /v1/change-requests/{decisionRef}/decide` with `{"decision"}`: the host applies the fix with the caller's rights or sends it to the person who can, and answers 404 for any reference that is not the caller's. Scope `runs:write`. See [The fix card](/orchestrator/denials/#the-fix-card).
+
+The [memory routes](/hosted/memory/#your-memories) refuse with `{code, message, retryable}`: 400 `memory_bad_request` or `memory_refused`, 404 `memory_not_found`, 409 `memory_full`, 503 `memory_unavailable`. `retryable` is true when the service did not answer, was too slow or answered wrongly. 401, 403, 429, a missing `Idempotency-Key`, a draining node and `vamd`'s own storage keep the usual bodies.
 
 ## Users, ids and login names
 
@@ -483,7 +495,7 @@ Anyone else reads a missing page (404 `page_not_found`), an admin too on the fir
 Six routes under `/v1/node/theme` carry the org theme the app draws pages with. Anyone with
 `node:read` reads; `users:admin` writes. Every write needs an `Idempotency-Key` (presence only).
 
-`GET /v1/node/theme` answers `{tokens, logo?, locked, locale, currency, look?, motion, fonts, bundledFonts, updatedAt?}`:
+`GET /v1/node/theme` answers `{tokens, logo?, locked, locale, currency, look?, motion, appAccents, appRules, fonts, bundledFonts, updatedAt?}`:
 the VAM default (no `updatedAt`) until an org admin stores one, and when the stored row cannot be read
 (logged). `tokens` is a closed set of names (`brand`, `brandText`, `surface`, `surfaceAlt`, `text`,
 `muted`, `border`, `success`, `warning`, `danger`, `info`, `fontBody`, `fontHeading`, `fontMono`,
@@ -497,7 +509,17 @@ or SVG, `locked` naming anything but `logo` or `brand`, a `locale` that is not a
 
 `look` is `clean`, `paper`, `soft`, `slate` or `bold`: the look of the company's apps, whose colours the
 app works out. Without it, apps have the saved colours. `motion` is `normal` (default), `calm` or `none`.
-Any other value is 400. `PUT` replaces the whole theme, so a field that is left out is unset.
+Any other value is 400. `appAccents` is the list of colours that apps may use, from `spec/page/accents.json`,
+each once: left out means all eight, empty means none. An app's page carries its colour as `accent` only
+while the list has that name. `PUT` replaces the whole theme, so a field that is left out is unset, except
+`appRules`.
+
+`appRules` is the company's rules for apps: one text that an admin writes, saved with the theme, all or
+nothing. `GET` always has it, `""` when there are none. Everyone with `node:read` reads it, so it is no
+place for secrets. Left out of a `PUT`, it stays; an empty text, or one of only spaces, removes it. Line
+ends become `\n` and white space at both ends is dropped. Then a value that is no text (`null` too),
+more than 4,096 bytes of UTF-8, or a control character other than a line end or a tab is 400, naming
+`appRules`. It is no part of the theme that pages are drawn with.
 
 Brand fonts are WOFF2 files, up to 24 at 2 MiB each. `GET /v1/node/theme/fonts` lists
 `{name, family, weight, style, digest, bytes, createdAt}`. `PUT /v1/node/theme/fonts/{name}?family=&weight=&style=`
@@ -506,7 +528,7 @@ nothing new. It is 400 for a file that does not start with `wOF2`, a bundled fam
 (`[a-z0-9-]{1,48}`), weight (100 to 900) or style (`normal`, `italic`); 413 over 2 MiB; 409 for a 25th
 name. `GET .../{name}` returns the bytes with the sha256 digest as `ETag` (404 if unknown).
 `DELETE .../{name}` is 204, 404 if unknown, or 409 while a theme font token names the font's family.
-A theme or font change writes an audit record (actor, route, names of the changed tokens and fields, font digest).
+A theme or font change writes an audit record (actor, route, names of the changed tokens and fields, font digest), never the text of `appRules`.
 
 ## Not proved here
 

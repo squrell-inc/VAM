@@ -62,7 +62,7 @@ fn matches_enum(list: &[Value], value: &Value) -> bool {
 }
 
 /// A real calendar date written as `YYYY-MM-DD`.
-fn is_date(s: &str) -> bool {
+pub(crate) fn is_date(s: &str) -> bool {
     let b = s.as_bytes();
     let shape = b.len() == 10
         && b.iter().enumerate().all(|(i, c)| match i {

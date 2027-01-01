@@ -28,6 +28,9 @@ for m in "${markers[@]}"; do
   if has_string "$m"; then bad "default binary contains process-mode marker: $m"; else ok "default binary has no '$m'"; fi
 done
 if has_string "0.0.0.0:3128"; then bad "default binary still names the wildcard proxy address 0.0.0.0:3128"; else ok "default binary has no wildcard proxy address"; fi
+# The entropy write into the kernel pool (pid1 init only), named by its error text.
+reseed=RNDADDENTROPY
+if has_string "$reseed"; then ok "default binary has '$reseed' (the check can fail)"; else bad "default binary lacks '$reseed': reseed check is vacuous"; fi
 for s in reboot umount mount clock_settime; do
   if imported_syms | grep -x "$s" >/dev/null; then ok "default binary imports $s (the symbol check can fail)"; else bad "default binary lacks $s: symbol check is vacuous"; fi
 done
@@ -47,7 +50,9 @@ for s in "${forbidden_syms[@]}"; do
   if printf '%s\n' "$syms" | grep -x "$s" >/dev/null; then bad "feature binary imports $s"; else ok "feature binary does not import $s"; fi
 done
 if has_string "0.0.0.0"; then bad "feature binary contains a 0.0.0.0 literal"; else ok "feature binary has no 0.0.0.0 literal"; fi
-if has_string "/dev/urandom"; then bad "feature binary references /dev/urandom"; else ok "feature binary does not reference /dev/urandom"; fi
+# The binary may name /dev/urandom: the core of an app is allowed to read it. It must not be able
+# to write to it (tests/guest_build_guards.rs holds the sources to that one read-only line).
+if has_string "$reseed"; then bad "feature binary can reseed the machine ($reseed)"; else ok "feature binary does not reseed the machine"; fi
 
 say "== sources =="
 hits="$(grep -rln 'libc::kill(-1' crates/vam-runtime/src || true)"

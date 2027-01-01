@@ -1,0 +1,85 @@
+id: logic-opens-the-new-record
+title: Logic opens the new record
+description: >
+  An action in JavaScript adds a person and calls app.go. The answer of the press has the screen of the new person, drawn, and says whether there is a way back to the place that was sent.
+tags: [chat, apps]
+needs: process
+given:
+  - org-admin
+  - agent-that-builds-apps
+when:
+  - chat: "e2e-step:build Write the app"
+  - expect: { run: succeeded }
+  - chat: { text: "e2e-step:publish Publish it", thread: continue }
+  - expect: { run: succeeded }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages?kind=app", status: 200, remember: { field: pages.0.pageId, as: pg }, fields: { pages.0.kind: app, pages.0.title: People } }
+then:
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: r1, body: {"action": "add_person", "input": {"name": "Mira"}}, fields: { status: ok, durable: true, result.message: "Mira added", at.screen: person, at.values.id: 1, at.title: Person, at.back: false, page.clean.body: { contains: "Person: Mira" } } }
+  - identity-request: { as: org-admin, credential: key, method: post, path: "/v1/pages/{{pg}}/calls", status: 200, idempotencyKey: r2, body: {"action": "add_person", "input": {"name": "Noor"}, "at": {"screen": "people"}}, fields: { status: ok, at.screen: person, at.values.id: 2, at.menu: people, at.back: true, page.clean.body: { contains: "Person: Noor" } } }
+  - identity-request: { as: org-admin, credential: key, path: "/v1/pages/{{pg}}/data", status: 200, fields: { state: safe, currentVersion: 4, versions.0.action: add_person, versions.1.action: add_person } }
+guards:
+  - vam:crates/vam-app/src/press.rs
+  - vam:crates/vam-app/src/rows.rs
+  - vam:crates/vam-orchestrator/src/app_call/core_press.rs
+  - vam:crates/vam-spec/src/app_files/mod.rs
+mock:
+  - when: { step: build, stepStart: true }
+    reply:
+      toolCall:
+        name: write_file
+        args:
+          path: apps/people/app.blocks
+          content: |
+            root = Page("People", [Nav([people]), screen])
+      alsoToolCalls:
+        - name: write_file
+          args:
+            path: apps/people/screens/people.blocks
+            content: |
+              route people() "People"
+              screen = Column([Table(data.people, [Col("Name", item.name)], actions: [Go("Open", person, id: item.id)], empty: "Nobody yet"), Form("add_person", [Input("name", "Name", required: true)])])
+        - name: write_file
+          args:
+            path: apps/people/screens/person.blocks
+            content: |
+              route person(id: integer) "Person"
+              screen = Column([Text(data.person.line)])
+        - name: write_file
+          args:
+            path: apps/people/queries.sql
+            content: |
+              -- name: people :many
+              select id, name from person order by id;
+
+              -- name: person :one
+              select 'Person: ' || name as line from person where id = :id;
+        - name: write_file
+          args:
+            path: apps/people/actions.sql
+            content: |
+              -- name: clear :free "Cleared"
+              delete from person;
+        - name: write_file
+          args:
+            path: apps/people/tables.sql
+            content: |
+              create table person (
+                id INTEGER primary key,
+                name TEXT not null
+              );
+        - name: write_file
+          args:
+            path: apps/people/logic/people.js
+            content: |
+              // name: add_person (name: text) :free "{name} added"
+              function add_person({ name }) {
+                const id = app.run('insert into person (name) values (:name)', { name });
+                app.go('person', { id });
+              }
+  - when: { step: publish, stepStart: true }
+    reply: { toolCall: { name: page_publish, args: { path: apps/people/app.blocks, kind: app, title: People } } }
+  - when: { toolName: write_file }
+    reply: { text: Written. }
+  - when: { toolName: page_publish }
+    reply: { text: Published. }
+status: active

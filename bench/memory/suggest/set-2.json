@@ -1,0 +1,41 @@
+{
+  "person": "Daniel Okafor",
+  "facts": [
+    {"key": "biology_teacher", "list": "about_you", "category": "preference", "text": "I teach biology to fourteen to eighteen year olds at a state secondary school."},
+    {"key": "bullet_points", "list": "about_you", "category": "contact_style", "text": "Keep explanations to bullet points; I skim long paragraphs."},
+    {"key": "metric", "list": "about_you", "category": "preference", "text": "I use metric units and Celsius, never Fahrenheit or pounds."},
+    {"key": "nut_allergy", "list": "about_you", "category": "preference", "text": "I have a severe nut allergy, so no recipe or snack idea of mine may contain nuts."},
+    {"key": "cycles", "list": "about_you", "category": "preference", "text": "I get to school by bicycle, about nine kilometres each way."},
+    {"key": "thursday_evenings", "list": "about_you", "category": "preference", "text": "Thursday evenings are for my choir rehearsal and nothing else goes there."},
+    {"key": "plain_language", "list": "about_you", "category": "contact_style", "text": "Anything meant for parents should be in plain, warm language without school jargon."},
+    {"key": "year10_cells", "list": "personal", "category": "current_work", "text": "My year 10 class is on cell division until the February half term."},
+    {"key": "mocks", "list": "personal", "category": "current_work", "text": "The year 11 mock exams start on 8 March."},
+    {"key": "marking", "list": "personal", "category": "preference", "text": "Feedback on student work is one strength and one next step, no grades in the margin."},
+    {"key": "lab_tech", "list": "personal", "category": "current_work", "text": "Practical equipment is ordered through Priya, the lab technician, five school days ahead."},
+    {"key": "dyslexia", "list": "personal", "category": "preference", "text": "Worksheets for set 3 use a sans serif font at 14 point, because several pupils are dyslexic."},
+    {"key": "trip", "list": "personal", "category": "current_work", "text": "I am organising the year 9 pond survey at Fenwick nature reserve in May."},
+    {"key": "lesson_length", "list": "personal", "category": "current_work", "text": "Lessons at our school are fifty minutes long."}
+  ],
+  "messages": [
+    {"text": "Plan tomorrow's lesson on mitosis for my year 10s.", "fits": ["year10_cells", "lesson_length"]},
+    {"text": "I want to run an osmosis practical with potato cylinders next week. What do I need to sort out?", "fits": ["lab_tech"]},
+    {"text": "Write the letter home about the reserve visit.", "fits": ["plain_language", "trip"]},
+    {"text": "Make a worksheet on food chains for set 3.", "fits": ["dyslexia"]},
+    {"text": "Here's Amir's essay on enzymes. What should I write back to him?", "fits": ["marking"]},
+    {"text": "Give me a revision timetable for year 11 that starts after Christmas.", "fits": ["mocks"]},
+    {"text": "Can you suggest something quick to bake for the staff room on Friday?", "fits": ["nut_allergy"]},
+    {"text": "The head wants me to run a parents' information session next Thursday at seven. How should I reply?", "fits": ["thursday_evenings"]},
+    {"text": "What should I wear for the ride in if it's going to be below freezing?", "fits": ["cycles", "metric"]},
+    {"text": "Explain how the new safeguarding policy differs from the old one; I'll paste both.", "fits": ["bullet_points"]},
+    {"text": "What is the difference between mitosis and binary fission in bacteria, historically who described it first?", "fits": []},
+    {"text": "My nephew is in year 10 and wants a birthday present idea.", "fits": []},
+    {"text": "How do I mock up a logo for my brother's bakery?", "fits": []},
+    {"text": "Recommend a documentary about deep sea biology to watch this weekend.", "fits": []},
+    {"text": "The school printer says it has a paper jam but I can't find any paper. Ideas?", "fits": []},
+    {"text": "What does the word 'cell' mean in a spreadsheet formula like A1?", "fits": []},
+    {"text": "Who wrote the choir piece 'Zadok the Priest'?", "fits": []},
+    {"text": "My bicycle insurance renewal went up. Is it worth shopping around?", "fits": []},
+    {"text": "Translate 'the pond is frozen' into French.", "fits": []},
+    {"text": "Thanks, that's really helpful.", "fits": []}
+  ]
+}

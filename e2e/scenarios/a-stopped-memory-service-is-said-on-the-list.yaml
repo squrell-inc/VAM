@@ -1,0 +1,37 @@
+id: a-stopped-memory-service-is-said-on-the-list
+title: A stopped memory service is said on the list, and is no empty list
+description: >
+  A fact is saved and the memory service stops. Reading and changing answer 503. After the service starts again the fact is there, unchanged.
+tags: [chat]
+needs: process
+given:
+  - { piece: org-admin, as: admin }
+  - { piece: org-member, as: member }
+  - memory-broker
+  - agent-that-remembers
+when:
+  - chat: { text: "e2e-step:save Please remember where reports go", agent: agent-that-remembers, as: member }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "Remembered f_" } }
+  - expect: { event: memory.ingested, fields: { broker_id: vam.memory, outcome: ingested } }
+  - identity-request: { as: member, credential: key, path: "/v1/me/memories", status: 200, fields: { memories.0.text: "Reports go to the Dunlindesk" }, remember: { field: memories.0.id, as: fact } }
+  - stop-broker: { broker: vam.memory }
+then:
+  - identity-request: { as: member, credential: key, path: "/v1/me/memories", status: 503, fields: { code: memory_unavailable, retryable: true } }
+  - identity-request: { as: member, credential: key, method: patch, path: "/v1/me/memories/{{fact}}", status: 503, body: { text: "Reports go to the Godwitdesk" }, fields: { code: memory_unavailable, retryable: true } }
+  - start-broker: { broker: vam.memory }
+  - identity-request: { as: member, credential: key, path: "/v1/me/memories", status: 200, fields: { memories.0.id: "{{fact}}", memories.0.text: "Reports go to the Dunlindesk", memories.0.scope: agent, memories.0.pinned: false, memories.1: { absent: true } } }
+guards:
+  - vam:crates/vam-orchestrator/src/api/mod.rs
+  - vam:crates/vam-orchestrator/src/api/auth.rs
+  - vam:brokers/vam-memory/src/broker.rs
+  - vam:brokers/vam-memory/src/store.rs
+  - vam:brokers/vam-memory/src/list.rs
+  - vam:crates/vam-orchestrator/src/api/memories.rs
+mock:
+  - when: { step: save, stepStart: true }
+    reply: { toolCall: { name: remember, args: { text: "Reports go to the Dunlindesk", category: preference, scope: personal } } }
+  - when: { step: save }
+    reply: { text: Done. }
+status: active
+# Proves: ME-R501

@@ -323,6 +323,7 @@ impl Kit {
             render,
             pdfium,
             ask: self.bundled(exe, "vam-ask"),
+            app: self.bundled(exe, "vam-app"),
         })
     }
 
@@ -353,6 +354,10 @@ impl Kit {
             h.update(b"\nask\n");
             h.update(ask.as_bytes());
         }
+        if let Some(app) = &reader.app {
+            h.update(b"\napp\n");
+            h.update(app.as_bytes());
+        }
         format!(
             "kit:{}",
             h.finalize()
@@ -363,13 +368,15 @@ impl Kit {
     }
 }
 
-/// The reader files of a kit (see `Kit::reader`), and the door to an app's data.
+/// The reader files of a kit (see `Kit::reader`), the door to an app's data and the app core.
 struct Reader {
     doc: PathBuf,
     render: PathBuf,
     pdfium: PathBuf,
     /// `vam-ask`; a bundle without it still installs (agent-apps UA-R99).
     ask: Option<PathBuf>,
+    /// `vam-app`; a bundle without it still installs (full-apps FA-R18).
+    app: Option<PathBuf>,
 }
 
 /// The sha256 of the reader binaries, part of the kit stamp.
@@ -377,6 +384,7 @@ struct ReaderShas {
     doc: String,
     render: String,
     ask: Option<String>,
+    app: Option<String>,
 }
 
 impl Reader {
@@ -385,6 +393,7 @@ impl Reader {
             doc: sha256_path(&self.doc)?,
             render: sha256_path(&self.render)?,
             ask: self.ask.as_deref().map(sha256_path).transpose()?,
+            app: self.app.as_deref().map(sha256_path).transpose()?,
         })
     }
 
@@ -394,6 +403,12 @@ impl Reader {
             println!(
                 "this bundle has no vam-ask: the image works without it, but agents can't ask an \
                  app's data"
+            );
+        }
+        if self.app.is_none() {
+            println!(
+                "this bundle has no vam-app: the image works without it, but apps made of files \
+                 can't run"
             );
         }
     }
@@ -407,6 +422,10 @@ impl Reader {
         match &self.ask {
             Some(ask) => cmd.env("VAM_ASK_PATH", abs(ask)),
             None => cmd.env_remove("VAM_ASK_PATH"),
+        };
+        match &self.app {
+            Some(app) => cmd.env("VAM_APP_PATH", abs(app)),
+            None => cmd.env_remove("VAM_APP_PATH"),
         };
     }
 }
@@ -439,8 +458,8 @@ pub(crate) fn kit_line(explicit: Option<&Path>) -> Option<Line> {
     })
 }
 
-/// A hash of what goes into the image: the build script, the base files, the guest runtime
-/// source and the lockfile. Recorded in `rootfs.stamp` after a build here.
+/// A hash of what goes into the image: the build script, the base files, the source of every
+/// crate and spec file the guest binaries are built from, and the lockfile. Recorded in `rootfs.stamp` after a build here.
 fn build_stamp(checkout: &Path) -> String {
     fn walk(p: &Path, out: &mut Vec<PathBuf>) {
         if let Ok(rd) = std::fs::read_dir(p) {
@@ -460,7 +479,22 @@ fn build_stamp(checkout: &Path) -> String {
         checkout.join("Cargo.lock"),
     ];
     walk(&checkout.join("scripts/base"), &mut files);
-    walk(&checkout.join("crates/vam-runtime"), &mut files);
+    // Everything compiled into the guest binaries: the same list as GUEST_CRATES in
+    // scripts/e2e/firecracker-assets.sh.
+    for dir in [
+        "crates/vam-app",
+        "crates/vam-ask",
+        "crates/vam-doc",
+        "crates/vam-page",
+        "crates/vam-runtime",
+        "crates/vam-security",
+        "crates/vam-spec",
+        "crates/vam-vsock",
+        "spec/jig",
+        "spec/page",
+    ] {
+        walk(&checkout.join(dir), &mut files);
+    }
     files.retain(|p| !p.components().any(|c| c.as_os_str() == "target"));
     files.sort();
     let mut h = Sha256::new();
@@ -1404,6 +1438,7 @@ esac\n",
             doc: doc.into(),
             render: render.into(),
             ask: None,
+            app: None,
         }
     }
 
@@ -1427,6 +1462,20 @@ esac\n",
         };
         assert_ne!(base, with_ask("a1"));
         assert_ne!(with_ask("a1"), with_ask("a2"));
+        // full-apps FA-R18.
+        let with_app = |sha: &str| {
+            let app = Some(sha.to_string());
+            kit.stamp(
+                "r1",
+                &ReaderShas {
+                    app,
+                    ..shas("d1", "x1")
+                },
+            )
+        };
+        assert_ne!(base, with_app("a1"));
+        assert_ne!(with_app("a1"), with_app("a2"));
+        assert_ne!(with_app("a1"), with_ask("a1"));
     }
 
     #[test]
@@ -1469,21 +1518,23 @@ esac\n",
         assert!(e.contains("libpdfium.so"), "{e}");
         std::fs::create_dir_all(t.path().join("share/vam/base/pdfium")).unwrap();
         std::fs::write(t.path().join("share/vam/base/pdfium/libpdfium.so"), "p").unwrap();
-        // agent-apps UA-R99: a bundle without `vam-ask` is fine.
-        let handed = |exe: Option<&Path>| {
+        // agent-apps UA-R99 and full-apps FA-R18: a bundle without `vam-ask` or `vam-app` is fine.
+        let handed = |var: &str, exe: Option<&Path>| {
             let mut cmd = Command::new("true");
             kit.reader(exe).unwrap().pass_to(&mut cmd);
             cmd.get_envs()
-                .find(|(name, _)| *name == "VAM_ASK_PATH")
+                .find(|(name, _)| *name == var)
                 .and_then(|(_, path)| Some(std::fs::read_to_string(path?).unwrap()))
         };
-        assert_eq!(handed(None), None);
-        std::fs::write(t.path().join("vam-ask"), "top").unwrap();
-        assert_eq!(handed(None).as_deref(), Some("top"));
         std::fs::create_dir(t.path().join("bin")).unwrap();
-        std::fs::write(t.path().join("bin/vam-ask"), "beside vam").unwrap();
         let vam = t.path().join("bin/vam");
-        assert_eq!(handed(Some(&vam)).as_deref(), Some("beside vam"));
+        for (var, name) in [("VAM_ASK_PATH", "vam-ask"), ("VAM_APP_PATH", "vam-app")] {
+            assert_eq!(handed(var, None), None);
+            std::fs::write(t.path().join(name), "top").unwrap();
+            assert_eq!(handed(var, None).as_deref(), Some("top"));
+            std::fs::write(t.path().join("bin").join(name), "beside vam").unwrap();
+            assert_eq!(handed(var, Some(&vam)).as_deref(), Some("beside vam"));
+        }
     }
 
     #[test]

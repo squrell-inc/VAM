@@ -1,0 +1,69 @@
+{
+  "actions": {
+    "add_order": {
+      "description": "Adds an order",
+      "askFirst": false,
+      "input": {
+        "what": {
+          "type": "string",
+          "required": true
+        },
+        "customer": {
+          "type": "string",
+          "required": true
+        },
+        "note": {
+          "type": "string"
+        }
+      }
+    },
+    "pack_order": {
+      "description": "Marks an order as packed",
+      "askFirst": false,
+      "input": {
+        "id": {
+          "type": "integer",
+          "required": true
+        }
+      }
+    }
+  },
+  "data": {
+    "customers": [
+      {
+        "value": "Elm Bakery",
+        "label": "Elm Bakery"
+      },
+      {
+        "value": "Harbour Books",
+        "label": "Harbour Books"
+      }
+    ],
+    "orders": [
+      {
+        "id": 1,
+        "what": "40 paper bags",
+        "customer": "Elm Bakery",
+        "due": "2026-12-05",
+        "state": "Late",
+        "note": "Blue ones"
+      },
+      {
+        "id": 2,
+        "what": "Gift cards",
+        "customer": "Harbour Books",
+        "due": "2026-12-15",
+        "state": "Open",
+        "note": "With the new logo"
+      },
+      {
+        "id": 3,
+        "what": "Book stands",
+        "customer": "Harbour Books",
+        "due": "2026-12-01",
+        "state": "Packed",
+        "note": "Six of them"
+      }
+    ]
+  }
+}

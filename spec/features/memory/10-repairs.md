@@ -229,3 +229,11 @@ Unit only: use by schedules (e2e has no clock for the service), files of an earl
 | 2026-12-27 | ME-R114, ME-R115 | A | the build | wave 3 | For a Space that is gone, `before` is the time of the call, so a save that was still on its way goes too. An emptied Space keeps `created_at`. |
 | 2026-12-27 | ME-R101, ME-R102 | B | Roshan (ME3 spec) | ME3 | A save to `personal` or `about_you` is compared with both lists, each fact named with its scope (ME-R303). |
 | 2026-12-27 | ME-R104, ME-R105, ME-R106 | B | Roshan (ME3 spec) | ME3 | `replaces` also works across `personal` and `about_you`, each id with its own scope (ME-R305). |
+| 2026-12-29 | ME-R113 | B | Roshan 2026-12-28 (ME4 spec) | ME4 | A removed fact's line also leaves the memory notes of that person's running and waiting runs (ME-R414). |
+| 2026-12-29 | ME-R115 | B | Roshan 2026-12-28 (ME4 spec) | ME4 | The label is `recall,ingest,erase,suggest` (ME-R403). |
+| 2026-12-29 | ME-R116 | B | Roshan 2026-12-28 (ME4 spec) | ME4 | `suggest` is not use: it sets no `last_used` (ME-R404). |
+| 2026-12-29 | ME-R110, ME-R111 | B | Roshan 2026-12-29 (ME5 spec) | ME5 | A deleted agent list keeps a mark with its time, which a rebuild leaves alone; `ingest` refuses messages sent up to it (ME-R516, `spec/features/memory/13-memory-routes.md`). |
+| 2026-12-29 | ME-R115 | B | Roshan 2026-12-29 (ME5 spec) | ME5 | `erase` gets two more forms, `{id}` and `{all}`; `{before}` stays the form for a Space (ME-R519). |
+| 2026-12-29 | ME-R116 | B | Roshan 2026-12-29 (ME5 spec) | ME5 | Changing or pinning a fact through a route counts as use; looking at the list does not (ME-R507, ME-R510). |
+| 2026-12-29 | ME-R117 | B | Roshan 2026-12-29 (ME5 spec) | ME5 | Logs and traces of a memory route hold ids, counts, times and causes only (ME-R521). |
+| 2026-12-29 | ME-R113 | A | - | - | Implementation, ME5: a forget in a chat whose answer is lost keeps its record for a minute, and a restart within it drops the person's saved machines and cleans the notes again. |

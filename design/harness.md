@@ -161,6 +161,7 @@ proposals for the `harness` struct.
 | File memory and notes | `PLAN.md`, `notes/`; Harness-1 and StateM show gains from externalised bookkeeping | prompt guidance only | W | `context.file_memory` |
 | Todo recitation | Re-read the todo at every turn | `todo_write` exists, no recitation | W | `context.recite_todo` |
 | Host plan note | vamd adds the thread's board as a note to each main request (ledger views LV2); the guest's recitation is stored off | built, default off, needs a benchmark row | B | `context.ledgerNote` |
+| Memories with the message | vamd adds up to three saved facts that fit the person's message as a note to each main request; never stored in the thread (memory ME4) | built, default off, needs a benchmark row | B | `context.suggestMemories` |
 | Job mode | With `long`, once the plan holds `jobMinSteps` (default 4) open own steps, each step runs as a fresh context on the job lane, then the results return to the main transcript (ledger views LV3) | built, default off, needs a benchmark row | B | `loop.jobMode`, `loop.jobMinSteps` |
 | Cache-aware layout | Stable prefix, append-only, breakpoints | present (host cache plan) | B | fixed |
 | Reminders | The three `SYSTEM.md` bullets (`docs/src/content/docs/authoring/skill-manifest.md`) | present | B | `context.reminders` |

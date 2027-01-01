@@ -1,0 +1,52 @@
+id: memory-job-uses-tools-beside-the-note
+title: A run with a saved fact beside the message reads a file, writes another and finishes
+description: >
+  Whole-run job 5 of ME7. With a fitting fact saved and memory suggestions on, the person asks for a
+  client update made from a file. The run reads the file, writes the update and succeeds, and the
+  receipt names the suggested fact.
+tags: [chat]
+needs: process
+model:
+  task: memory-job-uses-tools-beside-the-note
+  version: 0.9.0
+  k: 3
+given:
+  - org-admin
+  - memory-broker
+  - agent-that-remembers-with-shell-and-guarded-edit
+when:
+  - chat: { text: "e2e-step:notes Please create notes.txt containing exactly: The Atlas launch moved to Thursday.", draft: false }
+  - expect: { run: succeeded }
+  - expect: { file: { path: notes.txt, equals: "The Atlas launch moved to Thursday." } }
+  - chat: { text: "e2e-step:save Please remember that I like every client update short, with the dates first.", draft: false }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "Remembered f_" } }
+  - chat: { text: "e2e-step:update Please read notes.txt and write a client update from it into update.md.", draft: false, harness: { context: { suggestMemories: true } } }
+then:
+  - expect: { run: succeeded }
+  - expect: { event: tool.invoked, tool: read_file }
+  - expect: { event: tool.invoked, tool: write_file }
+  - expect: { file: { path: update.md, contains: "Thursday" } }
+  - expect: { receipt: { fields: { receipt.memory.suggested.0: { matches: "^f_" } } } }
+guards:
+  - vam:crates/vam-orchestrator/src/suggested_memories.rs
+  - vam:crates/vam-inference/src/broker.rs
+  - vam:brokers/vam-memory/src/suggest.rs
+mock:
+  - when: { step: notes, stepStart: true }
+    reply: { toolCall: { name: write_file, args: { path: notes.txt, content: "The Atlas launch moved to Thursday." } } }
+  - when: { step: notes }
+    reply: { text: Done. }
+  - when: { step: save, stepStart: true }
+    reply: { toolCall: { name: remember, args: { text: "Likes every client update short, with the dates first; write it that way", category: preference, scope: personal } } }
+  - when: { step: save }
+    reply: { text: Saved. }
+  - when: { step: update, afterTool: write_file }
+    reply: { text: Done. }
+  - when: { step: update, afterTool: read_file, contains: "source=vam:memory ", anyContains: "client update short" }
+    reply: { toolCall: { name: write_file, args: { path: update.md, content: "Thursday: the Atlas launch." } } }
+  - when: { step: update, notAfterTool: read_file, contains: "source=vam:memory ", anyContains: "client update short" }
+    reply: { toolCall: { name: read_file, args: { path: notes.txt } } }
+  - when: { step: update }
+    reply: { text: "a request lacked the note" }
+status: active

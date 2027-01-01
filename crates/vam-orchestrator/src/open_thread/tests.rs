@@ -722,7 +722,15 @@ fn a_prepared_thread_starts_with_the_pause_of_its_opener() {
     assert_eq!(mark_of(&w, &open(&w, "clear")), None);
 
     // Each cause an earlier run left on the chat travels.
-    for cause in ["shared_app", "colleague", "trigger", "suspicious", "others"] {
+    for cause in [
+        "shared_app",
+        "colleague",
+        "trigger",
+        "suspicious",
+        "others",
+        "app_words",
+        "app_words:00112233445566778899aabbccddeeff",
+    ] {
         let w = world();
         chat_mark(&w, cause);
         next_run(&w, "run-next", None);
@@ -731,7 +739,12 @@ fn a_prepared_thread_starts_with_the_pause_of_its_opener() {
 
     // The run itself read other people's words with a tool.
     let w = world();
-    crate::whose_words::pause_for_outside_words(&w.fx.store, SESSION).unwrap();
+    crate::whose_words::pause_for_outside_words(
+        &w.fx.store,
+        SESSION,
+        crate::whose_words::Cause::Others,
+    )
+    .unwrap();
     assert_eq!(mark_of(&w, &open(&w, "k")).as_deref(), Some("others"));
 
     // A chat opened for a colleague's request.

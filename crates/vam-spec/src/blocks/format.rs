@@ -37,8 +37,12 @@ pub(crate) struct Locale {
     updated: &'static str,
     /// `{n}`.
     more: &'static str,
+    /// The last line of a list whose question has more rows than the app kept (FA-R48).
+    more_rows: &'static str,
     search: &'static str,
     cancel: &'static str,
+    /// The question before an action that is asked first, when the page gives no words (FA-R320).
+    are_you_sure: &'static str,
     /// What a screen reader calls the menu of an app.
     menu: &'static str,
     /// The button for the screens that a phone has no room for.
@@ -79,8 +83,10 @@ static LOCALES: [Locale; 12] = [
         just_now: "just now",
         updated: "Updated {t}",
         more: "and {n} more",
+        more_rows: "There are more rows",
         search: "Search",
         cancel: "Cancel",
+        are_you_sure: "Are you sure?",
         menu: "Menu",
         others: "More",
         all: "All",
@@ -120,8 +126,10 @@ static LOCALES: [Locale; 12] = [
         just_now: "gerade eben",
         updated: "Aktualisiert {t}",
         more: "und {n} weitere",
+        more_rows: "Es gibt weitere Zeilen",
         search: "Suchen",
         cancel: "Abbrechen",
+        are_you_sure: "Sind Sie sicher?",
         menu: "Men\u{fc}",
         others: "Mehr",
         all: "Alle",
@@ -161,8 +169,10 @@ static LOCALES: [Locale; 12] = [
         just_now: "\u{e0} l\u{2019}instant",
         updated: "Mis \u{e0} jour {t}",
         more: "et {n} de plus",
+        more_rows: "Il y a d\u{2019}autres lignes",
         search: "Rechercher",
         cancel: "Annuler",
+        are_you_sure: "Voulez-vous continuer\u{a0}?",
         menu: "Menu",
         others: "Plus",
         all: "Tout",
@@ -191,8 +201,10 @@ static LOCALES: [Locale; 12] = [
         just_now: "ahora mismo",
         updated: "Actualizado {t}",
         more: "y {n} m\u{e1}s",
+        more_rows: "Hay m\u{e1}s filas",
         search: "Buscar",
         cancel: "Cancelar",
+        are_you_sure: "¿Seguro que quieres continuar?",
         menu: "Men\u{fa}",
         others: "M\u{e1}s",
         all: "Todo",
@@ -221,8 +233,10 @@ static LOCALES: [Locale; 12] = [
         just_now: "adesso",
         updated: "Aggiornato {t}",
         more: "e altri {n}",
+        more_rows: "Ci sono altre righe",
         search: "Cerca",
         cancel: "Annulla",
+        are_you_sure: "Vuoi continuare?",
         menu: "Menu",
         others: "Altro",
         all: "Tutto",
@@ -251,8 +265,10 @@ static LOCALES: [Locale; 12] = [
         just_now: "zojuist",
         updated: "Bijgewerkt {t}",
         more: "en {n} meer",
+        more_rows: "Er zijn meer rijen",
         search: "Zoeken",
         cancel: "Annuleren",
+        are_you_sure: "Weet je het zeker?",
         menu: "Menu",
         others: "Meer",
         all: "Alles",
@@ -282,8 +298,10 @@ static LOCALES: [Locale; 12] = [
         just_now: "agora mesmo",
         updated: "Atualizado {t}",
         more: "e mais {n}",
+        more_rows: "H\u{e1} mais linhas",
         search: "Pesquisar",
         cancel: "Cancelar",
+        are_you_sure: "Tem certeza?",
         menu: "Menu",
         others: "Mais",
         all: "Tudo",
@@ -313,8 +331,10 @@ static LOCALES: [Locale; 12] = [
         just_now: "just nu",
         updated: "Uppdaterad {t}",
         more: "och {n} till",
+        more_rows: "Det finns fler rader",
         search: "S\u{f6}k",
         cancel: "Avbryt",
+        are_you_sure: "Är du säker?",
         menu: "Meny",
         others: "Mer",
         all: "Alla",
@@ -344,8 +364,10 @@ static LOCALES: [Locale; 12] = [
         just_now: "lige nu",
         updated: "Opdateret {t}",
         more: "og {n} mere",
+        more_rows: "Der er flere r\u{e6}kker",
         search: "S\u{f8}g",
         cancel: "Annuller",
+        are_you_sure: "Er du sikker?",
         menu: "Menu",
         others: "Mere",
         all: "Alle",
@@ -375,8 +397,10 @@ static LOCALES: [Locale; 12] = [
         just_now: "akkurat n\u{e5}",
         updated: "Oppdatert {t}",
         more: "og {n} til",
+        more_rows: "Det finnes flere rader",
         search: "S\u{f8}k",
         cancel: "Avbryt",
+        are_you_sure: "Er du sikker?",
         menu: "Meny",
         others: "Mer",
         all: "Alle",
@@ -416,8 +440,10 @@ static LOCALES: [Locale; 12] = [
         just_now: "juuri nyt",
         updated: "P\u{e4}ivitetty {t}",
         more: "ja {n} muuta",
+        more_rows: "Rivej\u{e4} on lis\u{e4}\u{e4}",
         search: "Hae",
         cancel: "Peruuta",
+        are_you_sure: "Oletko varma?",
         menu: "Valikko",
         others: "Lis\u{e4}\u{e4}",
         all: "Kaikki",
@@ -457,8 +483,10 @@ static LOCALES: [Locale; 12] = [
         just_now: "przed chwil\u{105}",
         updated: "Zaktualizowano {t}",
         more: "i {n} wi\u{119}cej",
+        more_rows: "Jest wi\u{119}cej wierszy",
         search: "Szukaj",
         cancel: "Anuluj",
+        are_you_sure: "Na pewno?",
         menu: "Menu",
         others: "Wi\u{119}cej",
         all: "Wszystkie",
@@ -515,8 +543,14 @@ impl Locale {
     pub(crate) fn more(&self, n: usize) -> String {
         fill(self.more, &[("n", &n.to_string())])
     }
+    pub(crate) fn more_rows(&self) -> &'static str {
+        self.more_rows
+    }
     pub(crate) fn search(&self) -> &'static str {
         self.search
+    }
+    pub(crate) fn are_you_sure(&self) -> &'static str {
+        self.are_you_sure
     }
     pub(crate) fn cancel(&self) -> &'static str {
         self.cancel
@@ -884,6 +918,141 @@ fn clock(l: &Locale, t: i64) -> String {
     } else {
         format!("{h:02}:{m:02}")
     }
+}
+
+// ---- the categories of a chart that are times (FA-R303)
+
+/// Categories that are all months (`2026-07`), all days, or all days with a time, in UTC.
+pub(crate) struct ChartDates {
+    kind: DateKind,
+    times: Vec<i64>,
+    one_day: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum DateKind {
+    Month,
+    Day,
+    Time,
+}
+
+/// `None` when one category is something else: then all stay as they are written.
+pub(crate) fn chart_dates(cats: &[String]) -> Option<ChartDates> {
+    let read = |s: &str| {
+        let (kind, t) = match s.len() {
+            7 => (DateKind::Month, parse_iso(&format!("{s}-01"))?),
+            10 => (DateKind::Day, parse_iso(s)?),
+            _ => (DateKind::Time, parse_iso(s)?),
+        };
+        Some((kind, t))
+    };
+    let all: Vec<(DateKind, i64)> = cats.iter().map(|c| read(c)).collect::<Option<_>>()?;
+    let kind = all.first()?.0;
+    if all.iter().any(|(k, _)| *k != kind) {
+        return None;
+    }
+    let times: Vec<i64> = all.iter().map(|(_, t)| *t).collect();
+    let one_day = times
+        .iter()
+        .all(|t| t.div_euclid(86_400) == times[0].div_euclid(86_400));
+    Some(ChartDates {
+        kind,
+        times,
+        one_day,
+    })
+}
+
+impl ChartDates {
+    fn civil(&self, i: usize) -> (i64, i64, i64) {
+        civil_from_days(self.times[i].div_euclid(86_400))
+    }
+
+    pub(crate) fn year(&self, i: usize) -> i64 {
+        self.civil(i).0
+    }
+
+    /// Whether an axis label says the year at all: not when it is only a time of one day.
+    pub(crate) fn has_years(&self) -> bool {
+        !(self.kind == DateKind::Time && self.one_day)
+    }
+
+    /// The label under the axis: `Jul`, `12 Jul`, `12 Jul 14:00` or `14:00`.
+    pub(crate) fn short(&self, l: &Locale, i: usize, with_year: bool) -> String {
+        let (y, m, d) = self.civil(i);
+        let time = hours(self.times[i]);
+        if !self.has_years() {
+            return time;
+        }
+        let mon = l.months[(m - 1) as usize];
+        let day = || match (l.lang, with_year) {
+            ("en", false) => format!("{d} {mon}"),
+            ("en", true) => format!("{d} {mon} {y}"),
+            (_, true) => fill(
+                l.date,
+                &[("d", &d.to_string()), ("mon", mon), ("y", &y.to_string())],
+            ),
+            // The same pattern without its year, and without the word before it.
+            (_, false) => fill(
+                l.date.trim_end_matches("{y}").trim_end(),
+                &[("d", &d.to_string()), ("mon", mon)],
+            )
+            .trim_end_matches(" de")
+            .to_string(),
+        };
+        match self.kind {
+            DateKind::Month if with_year => format!("{mon} {y}"),
+            DateKind::Month => mon.to_string(),
+            DateKind::Day => day(),
+            DateKind::Time => format!("{} {time}", day()),
+        }
+    }
+
+    /// The name in full, for the value card: `July 2026`, `12 July 2026, 14:00`.
+    pub(crate) fn full(&self, l: &Locale, i: usize) -> String {
+        let (y, m, d) = self.civil(i);
+        let month = long_month(l.lang, m, self.kind != DateKind::Month);
+        let of = matches!(l.lang, "es" | "pt");
+        if self.kind == DateKind::Month {
+            let gap = if of { " de " } else { " " };
+            return format!("{month}{gap}{y}");
+        }
+        let day = match l.lang {
+            "de" | "da" | "nb" | "fi" => format!("{d}. {month} {y}"),
+            "es" | "pt" => format!("{d} de {month} de {y}"),
+            _ => format!("{d} {month} {y}"),
+        };
+        match self.kind {
+            DateKind::Time => format!("{day}, {}", hours(self.times[i])),
+            _ => day,
+        }
+    }
+}
+
+fn hours(t: i64) -> String {
+    let s = t.rem_euclid(86_400);
+    format!("{:02}:{:02}", s / 3600, (s % 3600) / 60)
+}
+
+/// The month names in full. `dated` is the form after a day number, where a language has its own.
+fn long_month(lang: &str, m: i64, dated: bool) -> String {
+    let names = match lang {
+        "de" => "Januar Februar M\u{e4}rz April Mai Juni Juli August September Oktober November Dezember",
+        "fr" => "janvier f\u{e9}vrier mars avril mai juin juillet ao\u{fb}t septembre octobre novembre d\u{e9}cembre",
+        "es" => "enero febrero marzo abril mayo junio julio agosto septiembre octubre noviembre diciembre",
+        "it" => "gennaio febbraio marzo aprile maggio giugno luglio agosto settembre ottobre novembre dicembre",
+        "nl" => "januari februari maart april mei juni juli augustus september oktober november december",
+        "pt" => "janeiro fevereiro mar\u{e7}o abril maio junho julho agosto setembro outubro novembro dezembro",
+        "sv" => "januari februari mars april maj juni juli augusti september oktober november december",
+        "da" => "januar februar marts april maj juni juli august september oktober november december",
+        "nb" => "januar februar mars april mai juni juli august september oktober november desember",
+        "fi" => "tammikuu helmikuu maaliskuu huhtikuu toukokuu kes\u{e4}kuu hein\u{e4}kuu elokuu syyskuu lokakuu marraskuu joulukuu",
+        "pl" if dated => "stycznia lutego marca kwietnia maja czerwca lipca sierpnia wrze\u{15b}nia pa\u{17a}dziernika listopada grudnia",
+        "pl" => "stycze\u{144} luty marzec kwiecie\u{144} maj czerwiec lipiec sierpie\u{144} wrzesie\u{144} pa\u{17a}dziernik listopad grudzie\u{144}",
+        _ => "January February March April May June July August September October November December",
+    };
+    let name = names.split(' ').nth((m - 1) as usize).unwrap_or("");
+    let end = if lang == "fi" && dated { "ta" } else { "" };
+    format!("{name}{end}")
 }
 
 /// `date(v)`; a value that is not a date shows as its own text.

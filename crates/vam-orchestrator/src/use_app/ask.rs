@@ -1,5 +1,6 @@
 //! Questions about an app's data (UA-R80 to UA-R96). VAM never opens the database: it sends the
-//! query to the machine of the agent's own run, where `vam-ask` reads it. Nothing is stored about
+//! query to the machine of the agent's own run, or of a shared app's own place, where `vam-ask`
+//! reads it. Nothing is stored about
 //! a question, and neither the query nor the rows go into a log.
 
 use std::sync::OnceLock;
@@ -11,13 +12,14 @@ use vam_spec::v1::AskAppDataRequest;
 
 use super::answer::Answer;
 use super::press::{own_machine, Call};
+use super::shared;
 use super::{not_changed, refused, reply_fault, Place, Published};
 use crate::api::rate_limit::PerUserLimiter;
 use crate::app_call::{
     app_folder_in, check_rate, data_in_the_session, guest_workspace_root, peek_rate, run_is_ending,
     Target,
 };
-use crate::app_queue::queues;
+use crate::app_queue::{queues, Turn};
 use crate::driver::{self, AppHandlerCallError, VAM_CODE_UNIMPLEMENTED};
 use crate::page_calls::Reply;
 use crate::workflow::SqliteWorkflowStore;
@@ -27,6 +29,8 @@ use crate::workflow::SqliteWorkflowStore;
 pub(crate) const MACHINE_WAIT: Duration = Duration::from_secs(12);
 /// How long a reading waits for the list of tables, the line included (UA-R96).
 const TABLES_WAIT: Duration = Duration::from_secs(5);
+/// Why a reading has no tables while its app's line is full or slow.
+pub(super) const TABLES_BUSY: &str = "the app is busy, read it again soon";
 /// How often VAM looks whether the run was stopped meanwhile.
 const LOOK_AT_RUN: Duration = Duration::from_millis(250);
 /// The pause before another try to reach the machine.
@@ -79,10 +83,10 @@ impl Question {
 }
 
 /// Waits until the run of `call` is stopped or ends.
-async fn run_ended(store: &SqliteWorkflowStore, call: &Call<'_>) {
+pub(super) async fn run_ended(store: &SqliteWorkflowStore, session_id: &str) {
     loop {
         tokio::time::sleep(LOOK_AT_RUN).await;
-        if run_is_ending(store, call.session_id) {
+        if run_is_ending(store, session_id) {
             return;
         }
     }
@@ -100,27 +104,20 @@ pub(super) async fn run(
         return Answer::refusal(not_changed(too_many(&reply)));
     }
     let asked = async {
-        let Ok(_turn) = queues().call_turn(&page.space_id).await else {
-            return Err(Answer::refusal(busy()));
+        let (_turn, target) = if question.app.shared.is_some() {
+            shared::for_question(store, call, place, &question.app)
+                .await
+                .map_err(Answer::refusal)?
+        } else {
+            in_the_runs_machine(store, call, &question.app).await?
         };
-        // Looked at only now: the question may have waited in line for a while.
-        let target = own_machine(store, call, &page.space_id)
-            .map_err(|reply| Answer::refusal(not_changed(reply_fault(&reply))))?;
-        data_in_the_session(
-            store,
-            &super::layout(),
-            page,
-            &question.app.manifest,
-            &target.session_id,
-        )
-        .map_err(|reply| Answer::refusal(not_changed(reply_fault(&reply))))?;
         ask_machine(&target, &question.app, Some(&question.query), MACHINE_WAIT)
             .await
             .map_err(|e| Answer::refusal(not_changed(no_answer(&e))))
     };
     let asked = tokio::select! {
         asked = asked => asked,
-        () = run_ended(store, call) => {
+        () = run_ended(store, call.session_id) => {
             return Answer::refusal(not_changed(refused(
                 "run_ended",
                 "the run was stopped or has ended",
@@ -137,7 +134,31 @@ pub(super) async fn run(
     }
 }
 
-fn busy() -> String {
+/// The turn of the run's workspace and its machine, with the app's data in it.
+async fn in_the_runs_machine(
+    store: &SqliteWorkflowStore,
+    call: &Call<'_>,
+    app: &Published,
+) -> Result<(Turn, Target), Answer> {
+    let page = &app.page;
+    let Ok(turn) = queues().call_turn(&page.space_id).await else {
+        return Err(Answer::refusal(busy()));
+    };
+    // Looked at only now: the question may have waited in line for a while.
+    let target = own_machine(store, call.session_id, call.run_id, &page.space_id)
+        .map_err(|reply| Answer::refusal(not_changed(reply_fault(&reply))))?;
+    data_in_the_session(
+        store,
+        &super::layout(),
+        page,
+        &app.manifest,
+        &target.session_id,
+    )
+    .map_err(|reply| Answer::refusal(not_changed(reply_fault(&reply))))?;
+    Ok((turn, target))
+}
+
+pub(super) fn busy() -> String {
     not_changed(refused(
         "query_busy",
         "the app was busy the whole time, ask again soon",
@@ -325,6 +346,7 @@ fn stopped_answer(stopped: &Stopped, file: Option<&str>) -> Answer {
         ours,
         app: detail.to_string(),
         failed: true,
+        words: None,
     }
 }
 
@@ -338,42 +360,59 @@ pub(super) async fn tables(
     app: &Published,
 ) -> Option<Result<Tables, &'static str>> {
     app.manifest.data_folder.as_ref()?;
-    const BUSY: &str = "the app is busy, read it again soon";
     let started = Instant::now();
     let listed = async {
         let _turn = queues()
             .call_turn(&app.page.space_id)
             .await
-            .map_err(|_| BUSY)?;
-        let target = own_machine(store, call, &app.page.space_id).map_err(|reply| {
-            if reply.error_code() == Some("run_ended") {
-                "the run was stopped or has ended"
-            } else {
-                "VAM could not read its records"
-            }
-        })?;
-        data_in_the_session(
-            store,
-            &super::layout(),
-            &app.page,
-            &app.manifest,
-            &target.session_id,
-        )
-        .map_err(|_| "the app's data can't be used right now")?;
-        let left = TABLES_WAIT.saturating_sub(started.elapsed());
-        match ask_machine(&target, app, None, left).await {
-            Ok(AskAnswer::Tables(tables)) => Ok(tables),
-            Ok(AskAnswer::Stopped(stopped)) => Err(no_tables(stopped.why)),
-            Err(AppHandlerCallError::Timeout(_)) => Err(BUSY),
-            Err(e) if is_too_old(&e) => Err(UPDATE_IMAGE),
-            Ok(AskAnswer::Rows(_)) | Err(_) => Err("the machine could not list them"),
-        }
+            .map_err(|_| TABLES_BUSY)?;
+        let target = own_machine(store, call.session_id, call.run_id, &app.page.space_id).map_err(
+            |reply| {
+                if reply.error_code() == Some("run_ended") {
+                    "the run was stopped or has ended"
+                } else {
+                    "VAM could not read its records"
+                }
+            },
+        )?;
+        list_tables(store, &target, app, started).await
     };
-    Some(
-        tokio::time::timeout(TABLES_WAIT, listed)
-            .await
-            .unwrap_or(Err(BUSY)),
+    Some(within_the_tables_wait(listed).await)
+}
+
+/// `listed`, given up after [`TABLES_WAIT`].
+pub(super) async fn within_the_tables_wait(
+    listed: impl std::future::Future<Output = Result<Tables, &'static str>>,
+) -> Result<Tables, &'static str> {
+    tokio::time::timeout(TABLES_WAIT, listed)
+        .await
+        .unwrap_or(Err(TABLES_BUSY))
+}
+
+/// Asks `target` for the app's tables, with what is left of the wait that began at `started`.
+/// The caller holds the turn.
+pub(super) async fn list_tables(
+    store: &SqliteWorkflowStore,
+    target: &Target,
+    app: &Published,
+    started: Instant,
+) -> Result<Tables, &'static str> {
+    data_in_the_session(
+        store,
+        &super::layout(),
+        &app.page,
+        &app.manifest,
+        &target.session_id,
     )
+    .map_err(|_| "the app's data can't be used right now")?;
+    let left = TABLES_WAIT.saturating_sub(started.elapsed());
+    match ask_machine(target, app, None, left).await {
+        Ok(AskAnswer::Tables(tables)) => Ok(tables),
+        Ok(AskAnswer::Stopped(stopped)) => Err(no_tables(stopped.why)),
+        Err(AppHandlerCallError::Timeout(_)) => Err(TABLES_BUSY),
+        Err(e) if is_too_old(&e) => Err(UPDATE_IMAGE),
+        Ok(AskAnswer::Rows(_)) | Err(_) => Err("the machine could not list them"),
+    }
 }
 
 fn no_tables(why: Stop) -> &'static str {

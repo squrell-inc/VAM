@@ -480,3 +480,51 @@ fn logs_hold_no_secret_and_no_data() {
         assert!(!said.contains(mark.as_str()), "{mark}");
     }
 }
+
+/// DS-R617: `operator` isn't in the list of people, and its apps come back all the same, as this
+/// machine's `operator`'s.
+#[test]
+fn the_operators_apps_come_back_to_the_operator() {
+    let (old, [bills, trips]) = old_machine();
+    for table in ["spaces", "pages", "data_sets"] {
+        old.sql(&format!("UPDATE {table} SET owner_user_id = 'operator'"));
+    }
+    old.good_round();
+    share(&old, &bills, "c1");
+    let machine = NewMachine::beside(&old);
+    machine
+        .restore()
+        .whole()
+        .says("The old machine's operator owned 2 apps. This machine's operator owns them.")
+        .says("bills  operator");
+    let new = machine.started();
+    for page in [&bills, &trips] {
+        let owner = format!("SELECT owner_user_id FROM pages WHERE page_id = '{page}'");
+        assert_eq!(new.ask::<String>(&owner), "operator");
+    }
+    let spaces = "SELECT count(*) FROM spaces WHERE owner_user_id = 'operator'";
+    assert_eq!(new.ask::<i64>(spaces), 1);
+    // The copies made afterwards hold them, and they come back once more.
+    new.good_round();
+    new.assert_copied(&bills);
+    new.assert_copied(&trips);
+    let third = NewMachine::beside(&new);
+    third.restore().whole().says("operator owned 2 apps");
+}
+
+/// Only `operator`: any other owner that the list doesn't name stays out.
+#[test]
+fn an_app_of_another_built_in_user_stays_out() {
+    let (old, [bills, trips]) = old_machine();
+    edit_app(&old, &bills, |list| {
+        list.page.owner_user_id = "local".into()
+    });
+    edit_app(&old, &trips, |list| {
+        list.page.owner_user_id = "marketplace:acme".into()
+    });
+    let machine = NewMachine::beside(&old);
+    let ran = machine.restore();
+    assert_eq!(ran.exit(), Exit::NotWhole);
+    ran.says("its owner isn't in the list of people");
+    assert!(!ran.text().contains("operator owned"));
+}

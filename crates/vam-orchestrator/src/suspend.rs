@@ -54,10 +54,10 @@ const DEFAULT_MAX_BYTES: u64 = 20 * 1024 * 1024 * 1024;
 
 /// Version 3 (SU-R28): only the data regions of a file are sealed. The header records the file's
 /// length, and every chunk carries its offset in the file, which is bound into its associated
-/// data with the file's role (SU-R16) and the length. Version 1 (memory only, no role) and 2
-/// (dense chunks) files are simply refused, so the resume falls back; there is no migration,
+/// data with the file's role (SU-R16) and the length. Version 4 has the same layout. Files of
+/// earlier versions are simply refused, so the resume falls back; there is no migration,
 /// because suspend is unreleased and off by default.
-const MAGIC: &[u8; 8] = b"VAMSUS3\0";
+const MAGIC: &[u8; 8] = b"VAMSUS4\0";
 /// Plaintext bytes per encrypted chunk.
 const CHUNK_BYTES: usize = 1024 * 1024;
 const TAG_BYTES: usize = 16;
@@ -261,6 +261,9 @@ const SU3_COLUMNS: [(&str, &str); 1] = [("diff_base", "TEXT")];
 /// The column for the versions of the apps' data on the kept disk (DS-R240).
 const APP_DATA_COLUMNS: [(&str, &str); 1] = [("app_data", "TEXT")];
 
+/// The column for the session a run was parked on, `''` in every other row.
+const PARKED_SESSION_COLUMNS: [(&str, &str); 1] = [("parked_session", "TEXT NOT NULL DEFAULT ''")];
+
 pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), OrchestratorError> {
     connection.execute_batch(
         "CREATE TABLE IF NOT EXISTS run_suspend (
@@ -296,6 +299,7 @@ pub(crate) fn initialize_schema(connection: &Connection) -> Result<(), Orchestra
         .into_iter()
         .chain(SU3_COLUMNS)
         .chain(APP_DATA_COLUMNS)
+        .chain(PARKED_SESSION_COLUMNS)
     {
         if !have.contains(name) {
             connection.execute(
@@ -423,6 +427,20 @@ pub fn begin_write(
     now: i64,
 ) -> Result<PathBuf, OrchestratorError> {
     begin_write_checked(store, drive9_root, snapshot, now, None)
+}
+
+/// The session that the run of this row was parked on. `None` when the row names none or can't be
+/// read.
+pub(crate) fn parked_session(store: &SqliteWorkflowStore, run_id: &str) -> Option<String> {
+    let found: String = lock(store)
+        .ok()?
+        .query_row(
+            "SELECT parked_session FROM run_suspend WHERE run_id = ?1",
+            [run_id],
+            |row| row.get(0),
+        )
+        .ok()?;
+    (!found.is_empty()).then_some(found)
 }
 
 /// The `expected` of the error [`begin_park_write`] returns when the park is no longer due.
@@ -558,8 +576,8 @@ fn begin_write_checked(
     let inserted = connection.execute(
         "INSERT OR IGNORE INTO run_suspend
             (run_id, state, golden_key, workspace_head, vm_size, dir, bytes, expires_at, created_at,
-             kind, thread_ref, agent_id, workspace_id, person_id)
-         VALUES (?1, 'WRITING', ?2, ?3, ?4, ?5, 0, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+             kind, thread_ref, agent_id, workspace_id, person_id, parked_session)
+         VALUES (?1, 'WRITING', ?2, ?3, ?4, ?5, 0, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
         params![
             snapshot.run_id,
             snapshot.golden_key,
@@ -572,7 +590,8 @@ fn begin_write_checked(
             owner.thread_ref,
             owner.agent_id,
             owner.workspace_id,
-            owner.person_id
+            owner.person_id,
+            parked_on.unwrap_or_default()
         ],
     )?;
     if inserted == 0 {
@@ -1348,6 +1367,7 @@ pub fn check_follow_up(
 
 /// KT-R427: a kept machine still has the skills it booted with. A session that has others boots its
 /// own machine, so that what the session notes about its tools is true of the machine it runs on.
+/// The same for the company's rules for apps, which stand in a skill (FA-R207).
 pub(crate) fn check_kept_skills(
     store: &SqliteWorkflowStore,
     kept_run: &str,
@@ -1361,7 +1381,11 @@ pub(crate) fn check_kept_skills(
             .filter(|t| !matches!(t.command.as_str(), "builtin" | "host"))
             .map(|t| (t.tool_name, t.command, t.entrypoint, t.digest))
             .collect();
-        Ok((code, store.tool_skills(session)?))
+        Ok((
+            code,
+            store.tool_skills(session)?,
+            store.noted_app_rules(session)?,
+        ))
     };
     let kept = store
         .get_run_session_id(kept_run)
@@ -1407,31 +1431,49 @@ pub async fn wait_for_park_write(
 fn drop_stored(connection: &Connection, run_ids: &[String]) -> Result<usize, OrchestratorError> {
     let mut dropped = 0;
     for run_id in run_ids {
-        let dir: Option<String> = connection
-            .query_row(
-                "SELECT dir FROM run_suspend WHERE run_id = ?1",
-                params![run_id],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let Some(dir) = dir else { continue };
-        let dir = PathBuf::from(dir);
-        let under_suspend = dir
-            .parent()
-            .and_then(Path::file_name)
-            .is_some_and(|name| name == SUSPEND_DIR);
-        if under_suspend {
-            remove_dir_quietly(&dir);
-        } else {
-            tracing::warn!(
-                "[suspend] run '{run_id}': the row names {}, not under a {SUSPEND_DIR} folder; its row goes, the folder stays",
-                dir.display()
-            );
-        }
-        connection.execute("DELETE FROM run_suspend WHERE run_id = ?1", params![run_id])?;
+        let Some(dir) = take_row(connection, run_id)? else {
+            continue;
+        };
         dropped += 1;
+        remove_taken(&dir);
     }
     Ok(dropped)
+}
+
+/// Deletes the row of one run and answers its folder, `None` without a row.
+fn take_row(connection: &Connection, run_id: &str) -> Result<Option<PathBuf>, OrchestratorError> {
+    let dir: Option<String> = connection
+        .query_row(
+            "SELECT dir FROM run_suspend WHERE run_id = ?1",
+            params![run_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(dir) = dir else { return Ok(None) };
+    connection.execute("DELETE FROM run_suspend WHERE run_id = ?1", params![run_id])?;
+    let dir = PathBuf::from(dir);
+    let under_suspend = dir
+        .parent()
+        .and_then(Path::file_name)
+        .is_some_and(|name| name == SUSPEND_DIR);
+    if !under_suspend {
+        tracing::warn!(
+            "[suspend] run '{run_id}': the row names {}, not under a {SUSPEND_DIR} folder; its row goes, the folder stays",
+            dir.display()
+        );
+    }
+    Ok(Some(dir))
+}
+
+/// Deletes the folder of a row that [`take_row`] took, when it is one of ours.
+pub(crate) fn remove_taken(dir: &Path) {
+    let under_suspend = dir
+        .parent()
+        .and_then(Path::file_name)
+        .is_some_and(|name| name == SUSPEND_DIR);
+    if under_suspend {
+        remove_dir_quietly(dir);
+    }
 }
 
 fn run_ids_by(
@@ -1462,14 +1504,34 @@ pub(crate) fn drop_rows_of_space(
     connection: &Connection,
     space_id: &str,
 ) -> Result<usize, OrchestratorError> {
-    let run_ids = run_ids_by(
+    drop_stored(connection, &runs_of_space(connection, space_id)?)
+}
+
+/// The rows of [`drop_rows_of_space`] alone, for a transaction that may still fail: the folders
+/// are answered, and [`remove_taken`] deletes them after the commit. A stop between leaves folders
+/// without a row, which the next start removes (SU-R13).
+pub(crate) fn take_rows_of_space(
+    connection: &Connection,
+    space_id: &str,
+) -> Result<Vec<PathBuf>, OrchestratorError> {
+    let mut dirs = Vec::new();
+    for run_id in runs_of_space(connection, space_id)? {
+        dirs.extend(take_row(connection, &run_id)?);
+    }
+    Ok(dirs)
+}
+
+fn runs_of_space(
+    connection: &Connection,
+    space_id: &str,
+) -> Result<Vec<String>, OrchestratorError> {
+    run_ids_by(
         connection,
         "SELECT run_id FROM run_suspend
          WHERE run_id IN (SELECT run_id FROM runs WHERE space_id = ?1)
             OR (kind = 'between_runs' AND workspace_id = ?1)",
         space_id,
-    )?;
-    drop_stored(connection, &run_ids)
+    )
 }
 
 /// SU-R23: deletes the thread's between-runs snapshot (the thread was deleted).
@@ -2987,8 +3049,10 @@ pub(crate) mod tests {
 
         // A file of the previous format is refused.
         let mut old = enc.clone();
-        old[..8].copy_from_slice(b"VAMSUS2\0");
-        assert!(!opens(&old), "an old-version file");
+        for earlier in [b"VAMSUS2\0", b"VAMSUS3\0"] {
+            old[..8].copy_from_slice(earlier);
+            assert!(!opens(&old), "an old-version file");
+        }
     }
 
     #[test]
@@ -3312,6 +3376,20 @@ pub(crate) mod tests {
         assert!(precious.exists());
     }
 
+    /// A `remember` call of `person` is answered with `answer`: how many snapshots went.
+    fn forget_answered(store: &SqliteWorkflowStore, person: &str, answer: &str) -> i64 {
+        let kept = || -> i64 {
+            let connection = lock(store).unwrap();
+            connection
+                .query_row("SELECT COUNT(*) FROM run_suspend", [], |row| row.get(0))
+                .unwrap()
+        };
+        let before = kept();
+        let args = prost_types::Struct::default();
+        crate::suggested_memories::removal_starts(store, person, &args).answered(answer);
+        before - kept()
+    }
+
     #[test]
     fn forget_drops_the_persons_snapshots() {
         let root = tempfile::tempdir().unwrap();
@@ -3334,23 +3412,17 @@ pub(crate) mod tests {
 
         // A save is not a forget: nothing goes.
         let saved = "Remembered f_01ARZ3NDEKTSV4RRFFQ69G5FAV (personal)";
-        assert_eq!(
-            crate::memory_tool::forget_answered(&store, "alice", saved),
-            0
-        );
+        assert_eq!(forget_answered(&store, "alice", saved), 0);
         // A refused forget is not an answered one.
         assert_eq!(
-            crate::memory_tool::forget_answered(&store, "alice", "memory_not_found: no such fact"),
+            forget_answered(&store, "alice", "memory_not_found: no such fact"),
             0
         );
         assert!(dirs.iter().all(|d| d.exists()));
 
         // The broker answers a forget for alice: every snapshot of her runs goes, bob's stays.
         let forgot = "{\"text\":\"Forgot f_01ARZ3NDEKTSV4RRFFQ69G5FAV (personal)\"}";
-        assert_eq!(
-            crate::memory_tool::forget_answered(&store, "alice", forgot),
-            2
-        );
+        assert_eq!(forget_answered(&store, "alice", forgot), 2);
         assert!(get(&store, "run-a1").unwrap().is_none() && !dirs[0].exists());
         assert!(get(&store, "run-a2").unwrap().is_none() && !dirs[1].exists());
         assert!(get(&store, "run-b1").unwrap().is_some() && dirs[2].exists());
@@ -3374,20 +3446,193 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_route_that_removes_drops_the_persons_snapshots() {
+        use crate::suggested_memories::{
+            finish_removals, minute_ends, route_removal_starts, RouteCall, RouteRemoval, Unfinished,
+        };
+        const ID: &str = "f_01ARZ3NDEKTSV4RRFFQ69G5FAV";
+        const NEW: &str = "f_01ARZ3NDEKTSV4RRFFQ69G5FAW";
+        fn change(new_text: bool, new_scope: bool) -> RouteCall<'static> {
+            RouteCall::Change {
+                id: ID,
+                new_text: new_text.then_some("Something new"),
+                new_scope,
+            }
+        }
+        type End = fn(RouteRemoval<'_>);
+        fn answered(removal: RouteRemoval<'_>, words: Option<&str>) {
+            assert_eq!(removal.answered(words), Ok(()));
+        }
+        let lost: End = |r| drop(r);
+        let unfinished: End = |r| r.failed("memory_unavailable: the memory store failed");
+        let not_found: End = |r| r.failed("memory_not_found: no such fact");
+        let not_sent: End = |r| r.nothing_went();
+        let cases: [(RouteCall<'static>, End, bool); 13] = [
+            (
+                RouteCall::Delete { id: ID },
+                |r| answered(r, Some("Forgot f_01ARZ3NDEKTSV4RRFFQ69G5FAV (personal)")),
+                true,
+            ),
+            (RouteCall::Delete { id: ID }, lost, true),
+            (RouteCall::Delete { id: ID }, unfinished, true),
+            (RouteCall::Delete { id: ID }, not_found, false),
+            (RouteCall::Delete { id: ID }, not_sent, false),
+            (RouteCall::DeleteList, |r| answered(r, None), true),
+            (RouteCall::DeleteList, lost, true),
+            (RouteCall::DeleteList, not_sent, false),
+            (change(true, false), lost, true),
+            (
+                change(false, true),
+                |r| {
+                    let words = format!("Remembered {NEW} (about_you), replaced {ID} (personal)");
+                    answered(r, Some(&words));
+                },
+                true,
+            ),
+            // The words were saved already and nothing went.
+            (
+                change(true, false),
+                |r| {
+                    answered(
+                        r,
+                        Some(&format!("Remembered {ID} (personal, already saved)")),
+                    )
+                },
+                false,
+            ),
+            // A change of the pin alone, answered or lost.
+            (
+                change(false, false),
+                |r| answered(r, Some(&format!("Pinned {ID} (personal)"))),
+                false,
+            ),
+            (change(false, false), lost, false),
+        ];
+        for (at, (call, end, dropped)) in cases.into_iter().enumerate() {
+            let root = tempfile::tempdir().unwrap();
+            let (store, dirs) = waiting_runs(root.path());
+            let removal = route_removal_starts(&store, "alice", call).unwrap();
+            assert!(dirs.iter().all(|d| d.exists()), "{at}: not at the start");
+            end(removal);
+            assert_eq!(dirs[0].exists(), !dropped, "{at}");
+            assert_eq!(get(&store, "run-a").unwrap().is_none(), dropped, "{at}");
+            assert!(
+                dirs[1].exists() && get(&store, "run-b").unwrap().is_some(),
+                "{at}"
+            );
+        }
+
+        // vamd dies between the send and the answer, of a route or of a run: the start drops them.
+        type Cut = fn(&SqliteWorkflowStore);
+        let cuts: [Cut; 3] = [
+            |s| {
+                let call = RouteCall::Delete { id: ID };
+                std::mem::forget(route_removal_starts(s, "alice", call).unwrap())
+            },
+            |s| std::mem::forget(route_removal_starts(s, "alice", RouteCall::DeleteList).unwrap()),
+            |s| {
+                let kind = Some(prost_types::value::Kind::StringValue(ID.into()));
+                let args = prost_types::Struct {
+                    fields: [("forget".to_string(), prost_types::Value { kind })].into(),
+                };
+                std::mem::forget(crate::suggested_memories::removal_starts(s, "alice", &args));
+            },
+        ];
+        for cut in cuts {
+            let root = tempfile::tempdir().unwrap();
+            let (store, dirs) = waiting_runs(root.path());
+            cut(&store);
+            assert!(dirs.iter().all(|d| d.exists()));
+            assert_eq!(finish_removals(&store).unwrap(), 1);
+            assert!(!dirs[0].exists() && dirs[1].exists());
+            minute_ends(&store);
+            assert_eq!(finish_removals(&store).unwrap(), 0);
+        }
+
+        // A machine that could not be dropped keeps the record, for the next start.
+        let root = tempfile::tempdir().unwrap();
+        let (store, _dirs) = waiting_runs(root.path());
+        sql(
+            &store,
+            "CREATE TRIGGER stuck BEFORE DELETE ON run_suspend \
+             BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+        );
+        // The route is told, and the record stays for the next start.
+        let again = || {
+            let call = RouteCall::DeleteList;
+            let removal = route_removal_starts(&store, "alice", call).unwrap();
+            removal.answered(None)
+        };
+        assert_eq!(again(), Err(Unfinished::Machines));
+        assert_eq!(finish_removals(&store).unwrap(), 0);
+        assert!(get(&store, "run-a").unwrap().is_some());
+        sql(&store, "DROP TRIGGER stuck");
+        assert_eq!(finish_removals(&store).unwrap(), 1);
+        assert!(get(&store, "run-a").unwrap().is_none());
+
+        // Or the same request again finishes it.
+        let root = tempfile::tempdir().unwrap();
+        let (store, dirs) = waiting_runs(root.path());
+        let words = "Forgot f_01ARZ3NDEKTSV4RRFFQ69G5FAV (personal)";
+        let delete = || {
+            let call = RouteCall::Delete { id: ID };
+            let removal = route_removal_starts(&store, "alice", call).unwrap();
+            removal.answered(Some(words))
+        };
+        sql(
+            &store,
+            "CREATE TRIGGER stuck BEFORE DELETE ON run_suspend \
+             BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+        );
+        assert_eq!(delete(), Err(Unfinished::Machines));
+        sql(&store, "DROP TRIGGER stuck");
+        assert_eq!(delete(), Ok(()));
+        assert!(!dirs[0].exists() && dirs[1].exists());
+    }
+
+    /// A chat's forget: a cancelled call drops the machines too, and while they can't be dropped
+    /// the record stays for the next start.
+    #[test]
+    fn a_forget_keeps_its_record_until_the_snapshots_went() {
+        use crate::suggested_memories::{finish_removals, removal_starts, Removal};
+        const ID: &str = "f_01ARZ3NDEKTSV4RRFFQ69G5FAV";
+        let kind = Some(prost_types::value::Kind::StringValue(ID.into()));
+        let args = prost_types::Struct {
+            fields: [("forget".to_string(), prost_types::Value { kind })].into(),
+        };
+        type End = fn(Removal<'_>);
+        let cancelled: End = |r| drop(r);
+        let answered: End = |r| r.answered("Forgot f_01ARZ3NDEKTSV4RRFFQ69G5FAV (personal)");
+        for end in [cancelled, answered] {
+            let root = tempfile::tempdir().unwrap();
+            let (store, dirs) = waiting_runs(root.path());
+            end(removal_starts(&store, "alice", &args));
+            assert!(!dirs[0].exists() && dirs[1].exists());
+
+            let root = tempfile::tempdir().unwrap();
+            let (store, _dirs) = waiting_runs(root.path());
+            sql(
+                &store,
+                "CREATE TRIGGER stuck BEFORE DELETE ON run_suspend \
+                 BEGIN SELECT RAISE(ABORT, 'disk full'); END",
+            );
+            end(removal_starts(&store, "alice", &args));
+            assert!(get(&store, "run-a").unwrap().is_some());
+            sql(&store, "DROP TRIGGER stuck");
+            assert_eq!(finish_removals(&store).unwrap(), 1);
+            assert!(get(&store, "run-a").unwrap().is_none());
+        }
+    }
+
+    #[test]
     fn a_replace_drops_the_persons_snapshots() {
         let root = tempfile::tempdir().unwrap();
         let (store, dirs) = waiting_runs(root.path());
         let similar = "memory_similar: not saved yet\n- f_01ARZ3NDEKTSV4RRFFQ69G5FAV \"x\"";
-        assert_eq!(
-            crate::memory_tool::forget_answered(&store, "alice", similar),
-            0
-        );
+        assert_eq!(forget_answered(&store, "alice", similar), 0);
         let replaced = "{\"result\":\"Remembered f_01ARZ3NDEKTSV4RRFFQ69G5FAW (space), \
              replaced f_01ARZ3NDEKTSV4RRFFQ69G5FAV (space)\"}";
-        assert_eq!(
-            crate::memory_tool::forget_answered(&store, "alice", replaced),
-            1
-        );
+        assert_eq!(forget_answered(&store, "alice", replaced), 1);
         assert!(!dirs[0].exists() && dirs[1].exists());
     }
 
@@ -3410,9 +3655,13 @@ pub(crate) mod tests {
         ] {
             let root = tempfile::tempdir().unwrap();
             let (store, dirs) = waiting_runs(root.path());
-            let went = crate::memory_tool::forget_unfinished(&store, "alice", &text(name), error);
-            assert_eq!(went, usize::from(gone), "{name} {error:?}");
-            assert_eq!(dirs[0].exists(), !gone);
+            let args = text(name);
+            let removal = crate::suggested_memories::removal_starts(&store, "alice", &args);
+            match error {
+                Some(error) => removal.failed(error),
+                None => removal.lost(),
+            }
+            assert_eq!(dirs[0].exists(), !gone, "{name} {error:?}");
             assert!(dirs[1].exists());
         }
     }
@@ -3504,10 +3753,7 @@ pub(crate) mod tests {
         // A memory forget is answered for erin: every between-runs snapshot of hers goes.
         sql(&store, "PRAGMA foreign_keys = OFF");
         let forgot = "{\"text\":\"Forgot f_01ARZ3NDEKTSV4RRFFQ69G5FAV (personal)\"}";
-        assert_eq!(
-            crate::memory_tool::forget_answered(&store, "erin", forgot),
-            1
-        );
+        assert_eq!(forget_answered(&store, "erin", forgot), 1);
         assert!(gone("run-forget") && !dirs[at("run-forget")].exists());
         assert!(!gone("run-forget-other") && dirs[at("run-forget-other")].exists());
 
@@ -3634,6 +3880,39 @@ pub(crate) mod tests {
         assert_eq!(check("s-same"), Err(Refusal::DifferentSkills));
         // Neither has a tool of a skill.
         assert_eq!(check_kept_skills(&store, "run-gone", "s-none"), Ok(()));
+    }
+
+    #[test]
+    fn a_kept_machine_with_other_rules_for_apps_is_not_used() {
+        let store = store();
+        for (session, vm) in [("s-prev", "vm"), ("s-new", "vm-2")] {
+            store
+                .create_session(session, None, vm, vm, "storage-default")
+                .unwrap();
+        }
+        store
+            .persist_run_spec_with_owner("run-prev", "{}", Some("s-prev"), "a", None, "", "")
+            .unwrap();
+        let note = |session: &str, rules: &str| store.note_app_rules(session, rules).unwrap();
+        let check = || check_kept_skills(&store, "run-prev", "s-new");
+        // None on either side.
+        assert_eq!(check(), Ok(()));
+        for (kept, new, same) in [
+            ("Euros only.", "Euros only.", true),
+            ("Euros only.", "Rupees only.", false),
+            ("Euros only.", "", false),
+            ("", "Euros only.", false),
+            ("", "", true),
+        ] {
+            note("s-prev", kept);
+            note("s-new", new);
+            let want = if same {
+                Ok(())
+            } else {
+                Err(Refusal::DifferentSkills)
+            };
+            assert_eq!(check(), want, "{kept:?} then {new:?}");
+        }
     }
 
     #[test]

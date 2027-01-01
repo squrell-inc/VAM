@@ -61,8 +61,9 @@ pub fn put_into_copy(
 }
 
 /// The folders of a background job that hold app data, as manifests name them: those of the main
-/// Space's data sets, those whose data was deleted, and the folders the copy's `page.json` files
-/// name for the same apps.
+/// Space's data sets, those whose data was deleted, the folders the copy's `page.json` files
+/// name for the same apps, and those of the apps that moved out after the copy was made, which
+/// got their data with it (team-apps TA-R19).
 pub fn hidden_folders(
     store: &SqliteWorkflowStore,
     chunks: &ChunkStore,
@@ -73,6 +74,9 @@ pub fn hidden_folders(
     let sets = store.data_sets_in_space(main_space_id)?;
     let mut folders = store.folders_outside_head(main_space_id)?;
     folders.extend(store.folders_deleted_since(main_space_id, copied_at)?);
+    let moved = store.moved_data_folders(main_space_id)?.into_iter();
+    let had = moved.filter(|(_, at)| *at >= copied_at);
+    folders.extend(had.map(|(folder, _)| folder));
     for page in store.apps_in_space(main_space_id)? {
         if !sets.iter().any(|set| set.id == page.page_id) {
             continue;

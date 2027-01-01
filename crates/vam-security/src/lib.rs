@@ -14,6 +14,7 @@ pub mod app_limit;
 pub mod audit;
 pub mod engine;
 pub mod legacy_shapes;
+pub mod path_rules;
 pub mod pdp;
 pub mod permissions;
 pub mod platform_policy;

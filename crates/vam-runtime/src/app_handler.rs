@@ -24,6 +24,9 @@
 //!   starting from a descriptor of the app folder taken before the handler ran, and the temp
 //!   file is created `O_EXCL|O_NOFOLLOW`. A symlink the handler plants at any step is never
 //!   followed; the final `renameat` replaces the directory entry itself.
+//!
+//! An app made of files has no program of its own: its command is `vam:app`, and
+//! `core_run` starts the guest's `vam-app` for it, under narrower locks (full-apps FA-R40).
 
 use std::collections::VecDeque;
 use std::ffi::{CStr, CString};
@@ -51,6 +54,45 @@ pub const MAX_STDOUT_BYTES: usize = 256 * 1024;
 /// Largest encoded `RunAppHandler` response envelope: the stdout cap, the stderr tail and the
 /// other fields with room to spare. The host refuses a longer chunked answer.
 pub const MAX_RESPONSE_BYTES: usize = MAX_STDOUT_BYTES + 32 * 1024;
+/// Largest encoded `RunAppHandler` request envelope (FA-R41): the `stdin` of an app made of
+/// files, up to 2 MiB, and the other fields with room to spare.
+pub const MAX_REQUEST_ENVELOPE_BYTES: usize = vam_spec::app_core::MAX_REQUEST_BYTES + 32 * 1024;
+/// The frame type of the pieces of a `RunAppHandler` request that does not fit one frame.
+pub const REQUEST_STREAM_FRAME: vam_vsock::frame::FrameType = vam_vsock::frame::FrameType::Stdin;
+/// The envelope of the request that begins with `first`: that one `ControlGrpc` frame, or the
+/// `Stdin` pieces of a long one, read from `stream`. Only `RunAppHandler` and `PutNewFolder` may
+/// come in pieces.
+pub async fn read_request<S>(
+    stream: &mut S,
+    first: vam_vsock::frame::Frame,
+) -> Result<vam_spec::v1::VsockEnvelope, String>
+where
+    S: tokio::io::AsyncRead + Unpin,
+{
+    use prost::Message;
+    use vam_vsock::frame::{Frame, FrameType, MessageReassembler};
+    let decode =
+        |bytes: &[u8]| vam_spec::v1::VsockEnvelope::decode(bytes).map_err(|e| e.to_string());
+    if first.frame_type == FrameType::ControlGrpc {
+        return decode(&first.payload);
+    }
+    let id = first.correlation_id;
+    let mut pieces = MessageReassembler::new(MAX_REQUEST_ENVELOPE_BYTES);
+    let mut frame = first;
+    loop {
+        if frame.frame_type != REQUEST_STREAM_FRAME || frame.correlation_id != id {
+            return Err(format!("Unexpected frame type: {:?}", frame.frame_type));
+        }
+        if let Some(whole) = pieces.handle_frame(&frame).map_err(|e| e.to_string())? {
+            let envelope = decode(&whole)?;
+            if !matches!(envelope.method.as_str(), "RunAppHandler" | "PutNewFolder") {
+                return Err(format!("{} can't come in pieces", envelope.method));
+            }
+            return Ok(envelope);
+        }
+        frame = Frame::read_from(stream).await.map_err(|e| e.to_string())?;
+    }
+}
 /// The frame type of a chunked `RunAppHandler` response. A response whose envelope fits one
 /// frame is a single `ControlGrpc` frame, as for every other method. A larger one is sent as
 /// `vam_vsock::frame::split_payload` chunks of the encoded envelope in `Stdout` frames (the
@@ -90,10 +132,8 @@ pub const HANDLER_ENV_NAMES: [&str; 4] = ["PATH", "HOME", "LANG", "TMPDIR"];
 /// `exec` never fails with it, so the parent can tell it from a spawn failure.
 const NO_CONFINEMENT_ERRNO: i32 = libc::ENOSYS;
 
-#[cfg(target_os = "linux")]
-const GUEST_UID: u32 = 1000;
-#[cfg(target_os = "linux")]
-const GUEST_GID: u32 = 100;
+pub(crate) const GUEST_UID: u32 = 1000;
+pub(crate) const GUEST_GID: u32 = 100;
 
 /// Why the guest did not run the handler. The handler's own failures (non-zero exit, timeout,
 /// bad output) are not errors here: they are fields of the response.
@@ -106,6 +146,10 @@ pub enum AppHandlerError {
     InvalidArgument(String),
     /// The guest could not spawn or supervise the process.
     Internal(String),
+    /// The image has no `vam-app`, the core of apps made of files (FA-R33).
+    NoProgram,
+    /// The app has data and the data folder has no `app.db` (DS-R238). Nothing ran.
+    NoData,
 }
 
 impl std::fmt::Display for AppHandlerError {
@@ -113,17 +157,22 @@ impl std::fmt::Display for AppHandlerError {
         match self {
             Self::MachineUnavailable(m) => write!(f, "{MACHINE_UNAVAILABLE}: {m}"),
             Self::InvalidArgument(m) | Self::Internal(m) => f.write_str(m),
+            Self::NoProgram => f.write_str("this machine has no vam-app"),
+            Self::NoData => f.write_str("the app's data is missing"),
         }
     }
 }
 
 impl AppHandlerError {
-    /// The `VamErrorCode` the envelope carries (UNAVAILABLE 14, INVALID_ARGUMENT 3, INTERNAL 13).
+    /// The `VamErrorCode` the envelope carries (UNAVAILABLE 14, INVALID_ARGUMENT 3, INTERNAL 13,
+    /// UNIMPLEMENTED 12, FAILED_PRECONDITION 9).
     pub fn code(&self) -> i32 {
         match self {
             Self::MachineUnavailable(_) => 14,
             Self::InvalidArgument(_) => 3,
             Self::Internal(_) => 13,
+            Self::NoProgram => 12,
+            Self::NoData => 9,
         }
     }
 }
@@ -170,7 +219,7 @@ pub(crate) struct HandlerSetup<'a> {
 }
 
 impl HandlerSetup<'_> {
-    fn real_press() -> HandlerSetup<'static> {
+    pub(crate) fn real_press() -> HandlerSetup<'static> {
         HandlerSetup {
             policy: None,
             tmpdir: Path::new(HANDLER_TMPDIR),
@@ -207,19 +256,59 @@ pub fn app_session_lease() -> ExecutionLease {
 /// Runs one handler, then (DF-R7, DF-R30) freezes and asks vamd for a data checkpoint before the
 /// answer goes back, so vamd's own record of the checkpoint is complete when the call's reply is
 /// built. Nothing is checkpointed when no handler ran (the request was refused before it
-/// started). Whether a checkpoint was taken is vamd's to say; a failed one only makes the call
-/// not durable and never changes the handler's answer.
+/// started), or when the request is marked `only_look` (FA-R41). Whether a checkpoint was taken
+/// is vamd's to say; a failed one only makes the call not durable and never changes the
+/// handler's answer.
 pub async fn run_app_handler_checkpointed(
     req: &RunAppHandlerRequest,
 ) -> Result<RunAppHandlerResponse, AppHandlerError> {
-    run_then_checkpoint(run_app_handler(req), || async {
-        crate::pep::checkpoint_app_data(&checkpoint_lease()).await
+    run_then_checkpoint(req.only_look, run_app_handler(req), || {
+        checkpoint_as_this_machine(
+            |lease| async move { crate::pep::checkpoint_app_data(&lease).await },
+            crate::agent::active_run_lease,
+        )
     })
     .await
 }
 
-/// `run`, and `checkpoint` after it when the handler ran (`Ok`).
+/// How long a checkpoint waits for the task of a run whose machine has only just started.
+const TASK_ARRIVES_WITHIN: Duration = Duration::from_secs(5);
+
+/// Sends a data checkpoint under [`checkpoint_lease`]. A run's machine takes calls from the
+/// moment it is up, which can be before its task arrives, above all when a run is picked up
+/// again after its machine died. vamd then refuses the app session's lease, and the checkpoint
+/// is sent again under the run's lease once the task has brought it. The workspace is not frozen
+/// while this waits.
+async fn checkpoint_as_this_machine<Fut>(
+    send: impl Fn(ExecutionLease) -> Fut,
+    task_lease: impl Fn() -> Option<ExecutionLease>,
+) -> crate::pep::DataCheckpointOutcome
+where
+    Fut: std::future::Future<Output = crate::pep::DataCheckpointOutcome>,
+{
+    use crate::pep::DataCheckpointOutcome::NotDurable;
+
+    if let Some(lease) = task_lease() {
+        return send(lease).await;
+    }
+    let first = send(app_session_lease()).await;
+    let needs_run = vam_spec::app_core::CHECKPOINT_NEEDS_RUN_LEASE;
+    if !matches!(&first, NotDurable(why) if why.contains(needs_run)) {
+        return first;
+    }
+    let deadline = Instant::now() + TASK_ARRIVES_WITHIN;
+    while Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        if let Some(lease) = task_lease() {
+            return send(lease).await;
+        }
+    }
+    first
+}
+
+/// `run`, and `checkpoint` after it when the handler ran (`Ok`) and may have written.
 pub(crate) async fn run_then_checkpoint<CFut>(
+    only_look: bool,
     run: impl std::future::Future<Output = Result<RunAppHandlerResponse, AppHandlerError>>,
     checkpoint: impl FnOnce() -> CFut,
 ) -> Result<RunAppHandlerResponse, AppHandlerError>
@@ -227,7 +316,7 @@ where
     CFut: std::future::Future<Output = crate::pep::DataCheckpointOutcome>,
 {
     let answer = run.await;
-    if answer.is_ok() {
+    if answer.is_ok() && !only_look {
         match checkpoint().await {
             crate::pep::DataCheckpointOutcome::Accepted(_) => {}
             crate::pep::DataCheckpointOutcome::NotDurable(why) => {
@@ -243,6 +332,15 @@ pub async fn run_app_handler_in(
     req: &RunAppHandlerRequest,
     workspace_root: &Path,
 ) -> Result<RunAppHandlerResponse, AppHandlerError> {
+    if req.argv == [vam_spec::small_app::COMMAND] {
+        return crate::core_run::run(req, workspace_root).await;
+    }
+    // The mark says that nothing is saved, and an app's own program may write.
+    if req.only_look {
+        return Err(AppHandlerError::InvalidArgument(
+            "only_look is for the check and the look of an app made of files".into(),
+        ));
+    }
     run_app_handler_with(req, workspace_root, HandlerSetup::real_press()).await
 }
 
@@ -299,7 +397,7 @@ pub(crate) async fn run_app_handler_with(
     if let Some(target) = snapshot.as_ref() {
         if run.exit_code == 0 && !run.timed_out && !run.stdout_truncated {
             if let Some(state) = state_to_snapshot(&run.stdout) {
-                match target.write(&app_dir, &state) {
+                match target.write(&app_dir.fd, &state) {
                     Ok(()) => snapshot_written = true,
                     Err(e) => snapshot_error = format!("snapshot not written: {e}"),
                 }
@@ -307,7 +405,16 @@ pub(crate) async fn run_app_handler_with(
         }
     }
 
-    Ok(RunAppHandlerResponse {
+    Ok(response(run, snapshot_written, snapshot_error))
+}
+
+/// The answer that goes back for a process that ran.
+pub(crate) fn response(
+    run: Captured,
+    snapshot_written: bool,
+    snapshot_error: String,
+) -> RunAppHandlerResponse {
+    RunAppHandlerResponse {
         exit_code: run.exit_code,
         stdout: run.stdout,
         stderr_tail: run.stderr_tail,
@@ -330,7 +437,7 @@ pub(crate) async fn run_app_handler_with(
         }),
         stdout_truncated: run.stdout_truncated,
         snapshot_error,
-    })
+    }
 }
 
 /// `state` from a handler's stdout when the output is one JSON object with `ok: true` and an
@@ -401,12 +508,12 @@ impl AppDir {
     }
 }
 
-fn cstring(bytes: &[u8]) -> Result<CString, AppHandlerError> {
+pub(crate) fn cstring(bytes: &[u8]) -> Result<CString, AppHandlerError> {
     CString::new(bytes).map_err(|_| AppHandlerError::InvalidArgument("path contains NUL".into()))
 }
 
 /// A validated snapshot path: directories to walk under the app folder, then the file name.
-struct SnapshotTarget {
+pub(crate) struct SnapshotTarget {
     dirs: Vec<CString>,
     name: CString,
 }
@@ -440,11 +547,20 @@ impl SnapshotTarget {
         Ok(Self { dirs: parts, name })
     }
 
-    /// Writes `bytes` as the snapshot: temp file in the target directory, fsync, then
-    /// `renameat` over the target name. See the module notes for the symlink rules.
-    fn write(&self, app: &AppDir, bytes: &[u8]) -> std::io::Result<()> {
+    /// A file right in the folder that it is written to.
+    pub(crate) fn file(name: &CStr) -> Self {
+        Self {
+            dirs: Vec::new(),
+            name: name.to_owned(),
+        }
+    }
+
+    /// Writes `bytes` as the snapshot under the opened folder `base`: temp file in the target
+    /// directory, fsync, then `renameat` over the target name. See the module notes for the
+    /// symlink rules.
+    pub(crate) fn write(&self, base: &OwnedFd, bytes: &[u8]) -> std::io::Result<()> {
         use std::io::Write;
-        let mut dir = dup_cloexec(app.fd.as_raw_fd())?;
+        let mut dir = dup_cloexec(base.as_raw_fd())?;
         for comp in &self.dirs {
             dir = open_or_make_dir(&dir, comp)?;
         }
@@ -581,14 +697,30 @@ fn temp_name(name: &CString) -> CString {
 // Spawn and capture
 // ---------------------------------------------------------------------------------------------
 
-struct Captured {
-    exit_code: i32,
+pub(crate) struct Captured {
+    pub(crate) exit_code: i32,
     exit_signal: i32,
-    stdout: Vec<u8>,
+    pub(crate) stdout: Vec<u8>,
     stderr_tail: Vec<u8>,
-    timed_out: bool,
-    stdout_truncated: bool,
+    pub(crate) timed_out: bool,
+    pub(crate) stdout_truncated: bool,
     wall_ms: u64,
+}
+
+#[cfg(test)]
+impl Captured {
+    /// A run that printed `stdout` and ended.
+    pub(crate) fn of(stdout: Vec<u8>, exit_code: i32) -> Self {
+        Self {
+            exit_code,
+            exit_signal: 0,
+            stdout,
+            stderr_tail: Vec::new(),
+            timed_out: false,
+            stdout_truncated: false,
+            wall_ms: 0,
+        }
+    }
 }
 
 /// Exit code of a process ended by a signal, as a shell reports it: never 0.
@@ -734,7 +866,7 @@ async fn spawn_and_capture(
     }
 
     let started = Instant::now();
-    let mut child = cmd.spawn().map_err(|e| {
+    let child = cmd.spawn().map_err(|e| {
         if e.raw_os_error() == Some(NO_CONFINEMENT_ERRNO) {
             AppHandlerError::MachineUnavailable(
                 "the handler's network confinement (Landlock rule or seccomp filter) could not be applied"
@@ -744,20 +876,32 @@ async fn spawn_and_capture(
             AppHandlerError::Internal(format!("failed to spawn handler: {e}"))
         }
     })?;
+    capture(child, req.stdin.clone(), started, wall, cap, setup.started).await
+}
+
+/// Feeds `stdin` to a child that leads its own process group, and reads what it prints until it
+/// ends or `wall` is over. Nothing of the group is left behind.
+pub(crate) async fn capture(
+    mut child: tokio::process::Child,
+    stdin: Vec<u8>,
+    started: Instant,
+    wall: Duration,
+    cap: usize,
+    on_start: &(dyn Fn(u32) -> bool + Send + Sync),
+) -> Result<Captured, AppHandlerError> {
     let pgid = child.id().unwrap_or(0);
     // Declared after `child`, so it drops first: the group's leader is not reaped yet.
     let mut group = GroupGuard(Some(pgid));
-    if !(setup.started)(pgid) {
+    if !on_start(pgid) {
         kill_group_if_alive(pgid);
     }
 
     // stdin: written from its own task so a handler that never reads cannot stall the guest;
     // the pipe closes (EOF) once written. Aborted when the call ends.
-    let stdin_task = child.stdin.take().map(|mut stdin| {
-        let bytes = req.stdin.clone();
+    let stdin_task = child.stdin.take().map(|mut pipe| {
         tokio::spawn(async move {
-            let _ = stdin.write_all(&bytes).await;
-            let _ = stdin.shutdown().await;
+            let _ = pipe.write_all(&stdin).await;
+            let _ = pipe.shutdown().await;
         })
     });
     let (Some(mut stdout_pipe), Some(mut stderr_pipe)) = (child.stdout.take(), child.stderr.take())
@@ -872,7 +1016,7 @@ mod tests {
     #[tokio::test]
     async fn a_handler_that_ran_is_checkpointed_before_its_answer_returns() {
         let asked = std::sync::atomic::AtomicUsize::new(0);
-        let answer = run_then_checkpoint(async { ran() }, || async {
+        let answer = run_then_checkpoint(false, async { ran() }, || async {
             asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             crate::pep::DataCheckpointOutcome::Accepted("m".into())
         })
@@ -883,7 +1027,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_failed_checkpoint_never_changes_the_handlers_answer() {
-        let answer = run_then_checkpoint(async { ran() }, || async {
+        let answer = run_then_checkpoint(false, async { ran() }, || async {
             crate::pep::DataCheckpointOutcome::NotDurable("over_entries".into())
         })
         .await;
@@ -894,6 +1038,7 @@ mod tests {
     async fn a_request_refused_before_the_handler_ran_asks_for_no_checkpoint() {
         let asked = std::sync::atomic::AtomicUsize::new(0);
         let answer = run_then_checkpoint(
+            false,
             async { Err(AppHandlerError::InvalidArgument("argv".into())) },
             || async {
                 asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -903,6 +1048,38 @@ mod tests {
         .await;
         assert!(answer.is_err());
         assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    /// A call can reach a run's machine before the run's task does.
+    #[tokio::test]
+    async fn a_checkpoint_waits_for_the_task_of_a_run_whose_machine_just_started() {
+        use crate::pep::DataCheckpointOutcome::{Accepted, NotDurable};
+
+        let run = ExecutionLease {
+            run_id: Some(vam_spec::v1::ResourceId {
+                urn: "urn:vam:run:r".to_string(),
+            }),
+            ..app_session_lease()
+        };
+        let looks = std::sync::atomic::AtomicUsize::new(0);
+        let answer = checkpoint_as_this_machine(
+            |lease| async move {
+                match lease.run_id {
+                    Some(_) => Accepted("m".into()),
+                    None => NotDurable(vam_spec::app_core::CHECKPOINT_NEEDS_RUN_LEASE.into()),
+                }
+            },
+            // The task arrives after the first looks.
+            || (looks.fetch_add(1, std::sync::atomic::Ordering::SeqCst) > 2).then(|| run.clone()),
+        )
+        .await;
+        assert_eq!(answer, Accepted("m".into()));
+
+        // Any other refusal is the answer at once.
+        let answer =
+            checkpoint_as_this_machine(|_| async { NotDurable("over_entries".into()) }, || None)
+                .await;
+        assert_eq!(answer, NotDurable("over_entries".into()));
     }
 
     #[test]
@@ -1439,7 +1616,7 @@ except OSError as e:
         std::os::unix::fs::symlink(&victim, w.app.join("snap.json")).unwrap();
         SnapshotTarget::parse("snap.json")
             .unwrap()
-            .write(&app, b"{}")
+            .write(&app.fd, b"{}")
             .unwrap();
         assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep");
         assert!(!std::fs::symlink_metadata(w.app.join("snap.json"))
@@ -1455,13 +1632,13 @@ except OSError as e:
         std::os::unix::fs::symlink(outside.path(), w.app.join("data")).unwrap();
         assert!(SnapshotTarget::parse("data/snap.json")
             .unwrap()
-            .write(&app, b"{}")
+            .write(&app.fd, b"{}")
             .is_err());
         assert!(!outside.path().join("snap.json").exists());
 
         // 3. A successful write leaves no temp file behind.
         let t = SnapshotTarget::parse("fresh.json").unwrap();
-        t.write(&app, b"{\"a\":1}").unwrap();
+        t.write(&app.fd, b"{\"a\":1}").unwrap();
         let leftovers: Vec<_> = std::fs::read_dir(&w.app)
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
@@ -1474,7 +1651,7 @@ except OSError as e:
         let moved = w.root.join("moved");
         std::fs::rename(&w.app, &moved).unwrap();
         std::os::unix::fs::symlink(outside.path(), &w.app).unwrap();
-        t.write(&app, b"{\"b\":2}").unwrap();
+        t.write(&app.fd, b"{\"b\":2}").unwrap();
         assert_eq!(
             std::fs::read_to_string(moved.join("fresh.json")).unwrap(),
             "{\"b\":2}"
@@ -1489,8 +1666,90 @@ except OSError as e:
         let app = AppDir::open(w.app.to_str().unwrap(), &w.root).unwrap();
         SnapshotTarget::parse("./a/b/s.json")
             .unwrap()
-            .write(&app, b"{}")
+            .write(&app.fd, b"{}")
             .unwrap();
         assert!(w.app.join("a/b/s.json").is_file());
+    }
+
+    /// A `RunAppHandler` envelope, or one of `method`, that is exactly `bytes` long.
+    fn long_envelope(method: &str, bytes: usize) -> vam_spec::v1::VsockEnvelope {
+        use prost::Message;
+        let mut env = vam_spec::v1::VsockEnvelope {
+            method: method.into(),
+            correlation_id: 7,
+            payload: vec![b'x'; bytes],
+            error: None,
+            trace_context: None,
+        };
+        let over = env.encoded_len() - bytes;
+        env.payload.truncate(bytes - over);
+        assert_eq!(env.encoded_len(), bytes);
+        env
+    }
+
+    fn pieces(env: &vam_spec::v1::VsockEnvelope) -> Vec<vam_vsock::frame::Frame> {
+        use prost::Message;
+        vam_vsock::frame::split_payload(
+            &env.encode_to_vec(),
+            env.correlation_id,
+            REQUEST_STREAM_FRAME,
+        )
+    }
+
+    /// What the guest makes of `frames`, after which the connection closes.
+    async fn read(
+        frames: Vec<vam_vsock::frame::Frame>,
+    ) -> Result<vam_spec::v1::VsockEnvelope, String> {
+        let mut bytes = Vec::new();
+        for frame in &frames[1..] {
+            frame.write_to(&mut bytes).await.unwrap();
+        }
+        read_request(&mut bytes.as_slice(), frames[0].clone()).await
+    }
+
+    #[tokio::test]
+    async fn a_request_in_one_frame_and_in_pieces_reads_the_same() {
+        use prost::Message;
+        let short = long_envelope("RunAppHandler", vam_vsock::frame::MAX_PAYLOAD_SIZE);
+        let one = vam_vsock::frame::Frame {
+            frame_type: vam_vsock::frame::FrameType::ControlGrpc,
+            correlation_id: 7,
+            payload: short.encode_to_vec().into(),
+        };
+        assert_eq!(read(vec![one]).await.unwrap(), short);
+
+        let long = long_envelope("RunAppHandler", vam_vsock::frame::MAX_PAYLOAD_SIZE + 1);
+        assert!(pieces(&long).len() > 1);
+        assert_eq!(read(pieces(&long)).await.unwrap(), long);
+    }
+
+    #[tokio::test]
+    async fn a_request_in_pieces_holds_2_mib_of_input_and_no_more_than_that() {
+        const { assert!(MAX_REQUEST_ENVELOPE_BYTES > 2 * 1024 * 1024) };
+        let most = long_envelope("RunAppHandler", MAX_REQUEST_ENVELOPE_BYTES);
+        assert_eq!(read(pieces(&most)).await.unwrap(), most);
+        let over = long_envelope("RunAppHandler", MAX_REQUEST_ENVELOPE_BYTES + 1);
+        let error = read(pieces(&over)).await.unwrap_err();
+        assert!(error.contains("exceeds maximum"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_request_that_breaks_off_or_changes_on_the_way_is_refused() {
+        let long = long_envelope("RunAppHandler", 200_000);
+        let mut cut = pieces(&long);
+        cut.pop();
+        assert!(read(cut).await.is_err());
+
+        let mut lost = pieces(&long);
+        lost.remove(1);
+        assert!(read(lost).await.is_err());
+
+        let mut mixed = pieces(&long);
+        mixed[1].correlation_id = 8;
+        assert!(read(mixed).await.is_err());
+
+        let other = long_envelope("AskAppData", 200_000);
+        let error = read(pieces(&other)).await.unwrap_err();
+        assert!(error.contains("can't come in pieces"), "{error}");
     }
 }

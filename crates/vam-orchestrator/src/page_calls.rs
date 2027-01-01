@@ -16,6 +16,8 @@ use crate::workflow::SqliteWorkflowStore;
 
 /// The `kind` lane 4 writes.
 pub const KIND_APP_CALL: &str = "app_call";
+/// A going back (team-apps TA-R149): no list of presses takes it for one.
+pub const KIND_VERSION_RESTORE: &str = "version_restore";
 /// The `kind` of an outside-effect action (OA-R30, design `pages-actions.md` section 3).
 pub const KIND_OUTSIDE_ACTION: &str = "outside_action";
 /// The `kind` of a stored-call refresh of a pinned card (SR-R30, SR-R31): keyed by `pin_id`, with
@@ -44,6 +46,10 @@ pub mod status {
     pub const DONE: &str = "done";
 }
 
+/// Of the presses that VAM refuses before they reach the machine, at most this many a minute are
+/// kept for each person and app (team-apps TA-R172).
+pub const REFUSED_KEPT_A_MINUTE: i64 = 30;
+
 /// What one call answered: the HTTP status, the JSON body and a `Retry-After`. A row stores it
 /// whole, so a replay is byte for byte the first answer.
 #[derive(Debug, Clone, PartialEq)]
@@ -51,6 +57,9 @@ pub struct Reply {
     pub http_status: u16,
     pub retry_after: Option<u64>,
     pub body: Value,
+    /// The change of this failed press may have been saved (team-apps TA-R186). It is noted on
+    /// the row, not in the stored answer.
+    pub unsure: bool,
 }
 
 impl Reply {
@@ -59,6 +68,7 @@ impl Reply {
             http_status: 200,
             retry_after: None,
             body,
+            unsure: false,
         }
     }
 
@@ -78,6 +88,7 @@ impl Reply {
                 "retryable": matches!(http_status, 429 | 503 | 504),
                 "errorCode": error_code,
             }),
+            unsure: false,
         }
     }
 
@@ -114,6 +125,7 @@ impl Reply {
             http_status: u16::try_from(v.get("httpStatus")?.as_u64()?).ok()?,
             retry_after: v.get("retryAfter").and_then(Value::as_u64),
             body: v.get("body")?.clone(),
+            unsure: false,
         })
     }
 }
@@ -129,6 +141,31 @@ pub fn input_hash(action: &str, input: &Value) -> (String, i64) {
     let digest = Sha256::digest(canonical.as_bytes());
     let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
     (hex, input.to_string().len() as i64)
+}
+
+/// [`input_hash`] of a call that also sends a place or a version: each counts only when it is
+/// sent, so that the hash of a call without them stays as it was (FA-R258, FA-R260).
+pub fn sent_hash(
+    action: &str,
+    input: &Value,
+    at: Option<&Value>,
+    version: Option<i64>,
+) -> (String, i64) {
+    let (hash, bytes) = input_hash(action, input);
+    if at.is_none() && version.is_none() {
+        return (hash, bytes);
+    }
+    let mut more = serde_json::Map::new();
+    if let Some(at) = at {
+        more.insert("at".to_string(), at.clone());
+    }
+    if let Some(version) = version {
+        more.insert("version".to_string(), version.into());
+    }
+    let canonical = format!("{hash}{}", canonical_json(&Value::Object(more)));
+    let digest = Sha256::digest(canonical.as_bytes());
+    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    (hex, bytes)
 }
 
 /// JSON text with every object's keys in sorted order (another crate may have turned on
@@ -285,6 +322,27 @@ impl SqliteWorkflowStore {
     /// already holds `(page, user, key)`. The check and the insert are one step under the
     /// connection lock, so two calls with one key never both run (AP-R18).
     pub fn begin_app_call(&self, call: &NewCall<'_>) -> Result<Begun, OrchestratorError> {
+        self.begin_checked_app_call(call, None)
+    }
+
+    /// [`Self::begin_app_call`] for a press that was checked while `checked_owner` owned the
+    /// app. When that was the presser and the owner is another by now, the row gets no hash of
+    /// what was sent, so no values are kept for it either (team-apps TA-R184, TA-R202).
+    pub(crate) fn begin_checked_app_call(
+        &self,
+        call: &NewCall<'_>,
+        checked_owner: Option<&str>,
+    ) -> Result<Begun, OrchestratorError> {
+        self.begin_call_of_kind(KIND_APP_CALL, call, checked_owner)
+    }
+
+    /// [`SqliteWorkflowStore::begin_checked_app_call`] for a row of `kind`.
+    pub(crate) fn begin_call_of_kind(
+        &self,
+        kind: &str,
+        call: &NewCall<'_>,
+        checked_owner: Option<&str>,
+    ) -> Result<Begun, OrchestratorError> {
         let conn = self.spaces_conn()?;
         if let Some(key) = call.key {
             let existing = conn
@@ -303,16 +361,19 @@ impl SqliteWorkflowStore {
         }
         let call_id = crate::spaces::mint_id(CALL_PREFIX);
         // The row is written before the gate: keep an unchecked action name small.
+        // One statement reads the owner of now and writes the row.
         let action: String = call.action.chars().take(MAX_ACTION_CHARS).collect();
         conn.execute(
             "INSERT INTO page_app_calls (call_id, kind, page_id, version, space_id, user_id, \
              action, idempotency_key, input_sha256, input_bytes, status, cold_start, created_at, \
              pressed_by, run_id) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'running', 0, ?11, \
-             CASE WHEN ?12 IS NULL THEN 'person' ELSE 'agent' END, ?12)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, \
+             CASE WHEN ?13 = ?6 AND ?13 <> (SELECT owner_user_id FROM pages WHERE page_id = ?3) \
+             THEN NULL ELSE ?9 END, \
+             ?10, 'running', 0, ?11, CASE WHEN ?12 IS NULL THEN 'person' ELSE 'agent' END, ?12)",
             params![
                 call_id,
-                KIND_APP_CALL,
+                kind,
                 call.page_id,
                 call.version,
                 call.space_id,
@@ -323,6 +384,7 @@ impl SqliteWorkflowStore {
                 call.input_bytes,
                 now_secs(),
                 call.agent_run,
+                checked_owner,
             ],
         )?;
         Ok(Begun::New { call_id })
@@ -359,6 +421,35 @@ impl SqliteWorkflowStore {
             "UPDATE page_app_calls SET session_id = ?2 \
              WHERE call_id = ?1 AND pressed_by = 'agent' AND status = 'running'",
             params![call_id, session_id],
+        )?;
+        Ok(())
+    }
+
+    /// Keeps a running call with the version that it runs after all: the app was published
+    /// while the press waited (FA-R46).
+    pub fn move_app_call_to_version(
+        &self,
+        call_id: &str,
+        version: i64,
+    ) -> Result<(), OrchestratorError> {
+        let conn = self.spaces_conn()?;
+        conn.execute(
+            "UPDATE page_app_calls SET version = ?2 WHERE call_id = ?1 AND status = 'running'",
+            params![call_id, version],
+        )?;
+        Ok(())
+    }
+
+    /// Puts a running call into the workspace that its app moved to while it waited.
+    pub(crate) fn move_app_call_to_space(
+        &self,
+        call_id: &str,
+        space_id: &str,
+    ) -> Result<(), OrchestratorError> {
+        let conn = self.spaces_conn()?;
+        conn.execute(
+            "UPDATE page_app_calls SET space_id = ?2 WHERE call_id = ?1 AND status = 'running'",
+            params![call_id, space_id],
         )?;
         Ok(())
     }
@@ -406,6 +497,36 @@ impl SqliteWorkflowStore {
             .optional()?)
     }
 
+    /// Takes out the running row of a press that is being refused, when its person already has
+    /// [`REFUSED_KEPT_A_MINUTE`] refused presses of the app from the last minute, their agent's
+    /// among them. Whether it did. Counted and deleted in one statement.
+    pub(crate) fn drop_refused_over_the_limit(
+        &self,
+        call_id: &str,
+    ) -> Result<bool, OrchestratorError> {
+        let mut conn = self.spaces_conn()?;
+        let tx = conn.transaction()?;
+        let dropped = tx.execute(
+            "DELETE FROM page_app_calls AS this
+             WHERE call_id = ?1 AND status = 'running' AND kind = ?2
+               AND (SELECT COUNT(*) FROM page_app_calls AS kept
+                    WHERE kept.page_id = this.page_id AND kept.user_id = this.user_id
+                      AND kept.kind = ?2 AND kept.status = ?3 AND kept.created_at > ?4) >= ?5",
+            params![
+                call_id,
+                KIND_APP_CALL,
+                status::REFUSED,
+                now_secs() - 60,
+                REFUSED_KEPT_A_MINUTE,
+            ],
+        )?;
+        if dropped > 0 {
+            tx.execute("DELETE FROM app_values WHERE call_id = ?1", [call_id])?;
+        }
+        tx.commit()?;
+        Ok(dropped > 0)
+    }
+
     /// Ends a call: its status, error code, the stderr tail and the answer it gave. A row that
     /// is no longer `running` is left alone (the first ending wins).
     pub fn finish_app_call(
@@ -414,11 +535,12 @@ impl SqliteWorkflowStore {
         finish: &Finish<'_>,
         reply: &Reply,
     ) -> Result<(), OrchestratorError> {
-        let conn = self.spaces_conn()?;
-        conn.execute(
+        let mut conn = self.spaces_conn()?;
+        let tx = conn.transaction()?;
+        let ended = tx.execute(
             "UPDATE page_app_calls SET status = ?2, error_code = ?3, exit_code = ?4, \
              stderr_tail = ?5, session_id = COALESCE(?6, session_id), cold_start = ?7, \
-             response_json = ?8, finished_at = ?9, \
+             response_json = ?8, finished_at = ?9, unsure = ?11, \
              idempotency_key = CASE WHEN ?10 = 1 THEN NULL ELSE idempotency_key END \
              WHERE call_id = ?1 AND status = 'running'",
             params![
@@ -432,8 +554,15 @@ impl SqliteWorkflowStore {
                 reply.to_stored(),
                 now_secs(),
                 finish.release_key as i64,
+                reply.unsure,
             ],
         )?;
+        // A refused press keeps no values, also one refused after they were written
+        // (team-apps TA-R172).
+        if ended > 0 && finish.status == status::REFUSED {
+            tx.execute("DELETE FROM app_values WHERE call_id = ?1", [call_id])?;
+        }
+        tx.commit()?;
         Ok(())
     }
 }
@@ -728,42 +857,75 @@ impl SqliteWorkflowStore {
              WHERE stderr_tail IS NOT NULL AND created_at <= ?1",
             params![now.saturating_sub(STDERR_KEEP_SECS)],
         )?;
+        // What people typed is kept 90 days (team-apps TA-R184).
+        crate::app_values::sweep_in(&conn, now)?;
         Ok((answers, tails))
     }
 
     /// Every row still `running` becomes `failed` with a stored 503 answer, so a retry with the
-    /// same key replays it (AP-R18). Called at vamd start, when no call of this process can be
+    /// same key replays it (AP-R18); a going back's key is freed instead. Called at vamd start, when no call of this process can be
     /// running yet, and for a call whose machine died (AP-R34). Returns the rows changed.
     pub fn fail_running_app_calls(&self, now: i64) -> Result<usize, OrchestratorError> {
-        let reply = Reply::error(
-            503,
-            "Unavailable",
-            "machine_unavailable",
-            "the call was cut short because the machine or vamd stopped",
-        )
-        .retry_after(10);
+        let cut_short = "the call was cut short because the machine or vamd stopped";
+        let reply = |words: String| {
+            Reply::error(503, "Unavailable", "machine_unavailable", words)
+                .retry_after(10)
+                .to_stored()
+        };
         let conn = self.spaces_conn()?;
-        Ok(conn.execute(
+        // A person's press of an app made of files may have been saved (full-apps FA-R44), so
+        // that nobody presses twice.
+        let may = format!("{cut_short}. {}", crate::app_call::MAY_BE_SAVED);
+        // Noted for the activity list, an agent's press too (team-apps TA-R186).
+        conn.execute(
+            "UPDATE page_app_calls SET unsure = 1 WHERE status = 'running' AND kind = ?1 \
+             AND page_id IN (SELECT page_id FROM pages WHERE path LIKE 'apps/%/app.blocks')",
+            params![KIND_APP_CALL],
+        )?;
+        let small = conn.execute(
+            "UPDATE page_app_calls SET status = 'failed', error_code = 'machine_unavailable', \
+             response_json = ?1, finished_at = ?2 \
+             WHERE status = 'running' AND kind = ?3 AND pressed_by <> 'agent' \
+             AND page_id IN (SELECT page_id FROM pages WHERE path LIKE 'apps/%/app.blocks')",
+            params![reply(may), now, KIND_APP_CALL],
+        )?;
+        // A going back ends its row in the same commit as its version, so one that still runs
+        // stored nothing: its key is free (team-apps TA-R149).
+        let restores = conn.execute(
+            "UPDATE page_app_calls SET status = 'failed', error_code = 'machine_unavailable', \
+             response_json = ?1, finished_at = ?2, idempotency_key = NULL \
+             WHERE status = 'running' AND kind = ?3",
+            params![reply(cut_short.to_string()), now, KIND_VERSION_RESTORE],
+        )?;
+        let others = conn.execute(
             "UPDATE page_app_calls SET status = 'failed', error_code = 'machine_unavailable', \
              response_json = ?1, finished_at = ?2 WHERE status = 'running'",
-            params![reply.to_stored(), now],
-        )?)
+            params![reply(cut_short.to_string()), now],
+        )?;
+        Ok(small + restores + others)
     }
 
     /// The `state` of the newest successful call on a page whose stored answer is still kept
-    /// (24 h, AP-R21); `None` when there is none (AP-R35).
-    pub fn newest_call_state(&self, page_id: &str) -> Result<Option<Value>, OrchestratorError> {
+    /// (24 h, AP-R21); `None` when there is none (AP-R35). With `only_version`, of the calls
+    /// that ran that version: an app made of files shows no data of older questions (FA-R47).
+    pub fn newest_call_state(
+        &self,
+        page_id: &str,
+        only_version: Option<i64>,
+    ) -> Result<Option<Value>, OrchestratorError> {
         let conn = self.spaces_conn()?;
         let mut stmt = conn.prepare(
             "SELECT response_json FROM page_app_calls \
              WHERE page_id = ?1 AND kind = ?2 AND status = ?3 AND response_json IS NOT NULL \
+             AND (?4 IS NULL OR version = ?4) \
              ORDER BY created_at DESC, rowid DESC",
         )?;
-        let rows = stmt.query_map(params![page_id, KIND_APP_CALL, status::OK], |r| {
-            r.get::<_, String>(0)
-        })?;
+        let of = params![page_id, KIND_APP_CALL, status::OK, only_version];
+        let rows = stmt.query_map(of, |r| r.get::<_, String>(0))?;
         for text in rows {
             let state = Reply::from_stored(&text?)
+                // The state of a place is not the picture of the app (FA-R261).
+                .filter(|reply| reply.body.get("at").is_none())
                 .and_then(|reply| reply.body.get("state").cloned())
                 .filter(Value::is_object);
             if state.is_some() {
@@ -882,6 +1044,7 @@ pub(crate) fn forget_calls_in(
          WHERE page_id = ?1 AND (response_json IS NOT NULL OR stderr_tail IS NOT NULL)",
         [page_id],
     )?;
+    crate::app_values::forget_in(conn, page_id)?;
     Ok(forgotten)
 }
 
@@ -896,6 +1059,30 @@ pub use vam_spec::app_output::clip_chars;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// FA-R258, FA-R260: the key's hash of a press without a place or a version stays as it was.
+    #[test]
+    fn a_place_and_a_version_count_for_the_hash_only_when_they_are_sent() {
+        let input = json!({"title": "tea"});
+        let plain = sent_hash("add", &input, None, None);
+        // The SHA-256 of `["add",{"title":"tea"}]`.
+        assert_eq!(
+            plain.0,
+            "15b972e039c8fe766f2bad30979c482d00529c7cd60a61faea5e6e6c4326520c"
+        );
+        let at = json!({"screen": "people"});
+        let other = json!({"screen": "notes"});
+        let hashes = [
+            plain,
+            sent_hash("add", &input, Some(&at), None),
+            sent_hash("add", &input, Some(&other), None),
+            sent_hash("add", &input, None, Some(1)),
+            sent_hash("add", &input, None, Some(2)),
+            sent_hash("add", &input, Some(&at), Some(1)),
+        ];
+        let different: std::collections::HashSet<_> = hashes.iter().map(|h| &h.0).collect();
+        assert_eq!(different.len(), hashes.len());
+    }
 
     #[test]
     fn the_hash_ignores_key_order_and_names_the_action() {
@@ -996,7 +1183,7 @@ mod tests {
     #[test]
     fn the_newest_successful_call_state_wins_and_failures_and_expired_answers_do_not() {
         let store = SqliteWorkflowStore::in_memory().unwrap();
-        assert_eq!(store.newest_call_state("pg_1").unwrap(), None);
+        assert_eq!(store.newest_call_state("pg_1", None).unwrap(), None);
         let (a, b, c, d) = (
             new_row(&store, "a"),
             new_row(&store, "b"),
@@ -1011,11 +1198,11 @@ mod tests {
         }
         // `d` is still running (no answer), `c` failed: `b` is the newest success.
         assert_eq!(
-            store.newest_call_state("pg_1").unwrap(),
+            store.newest_call_state("pg_1", None).unwrap(),
             Some(json!({ "count": 2 }))
         );
         // Another page's calls are not read.
-        assert_eq!(store.newest_call_state("pg_2").unwrap(), None);
+        assert_eq!(store.newest_call_state("pg_2", None).unwrap(), None);
         // Once `b`'s answer is emptied (past its 24 h), `a` is the newest that is kept.
         store
             .spaces_conn()
@@ -1026,7 +1213,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(
-            store.newest_call_state("pg_1").unwrap(),
+            store.newest_call_state("pg_1", None).unwrap(),
             Some(json!({ "count": 1 }))
         );
     }

@@ -66,7 +66,7 @@ pub enum Refusal {
 
 impl Refusal {
     /// A history that could not be read or written.
-    fn of_history(e: HistoryError) -> Self {
+    pub(crate) fn of_history(e: HistoryError) -> Self {
         if matches!(e.kind, vam_storage::HistoryErrorKind::VersionGone { .. }) {
             return Refusal::VersionGone;
         }
@@ -315,9 +315,20 @@ impl<'a> Changer<'a> {
                     .map_err(Refusal::not_saved)?;
                 (self.watch)(Step::OutOfHead);
                 let facts = self.facts(id, Cause::WentBack, who)?;
-                let done = history
-                    .go_back(number, &facts)
-                    .map_err(Refusal::of_history)?;
+                let before = history.newest().map(|newest| newest.number).ok();
+                let done = history.go_back(number, &facts).map_err(|e| {
+                    // The history may have the version all the same.
+                    let after = history.newest().map(|newest| newest.number).ok();
+                    if after.is_none() || after != before {
+                        self.store.raise_change_no(id);
+                        self.store.note_data_went_back(id, who);
+                    }
+                    Refusal::of_history(e)
+                })?;
+                if matches!(done, SaveOutcome::Added(_)) {
+                    self.store.raise_change_no(id);
+                    self.store.note_data_went_back(id, who);
+                }
                 (self.watch)(Step::WentBack);
                 let (SaveOutcome::Added(version) | SaveOutcome::Unchanged(version)) = done;
                 Restored {
@@ -362,6 +373,14 @@ impl<'a> Changer<'a> {
     }
 
     fn audit(&self, who: &str, event: &str, facts: &serde_json::Value) {
+        // An app's own place is named to nobody (team-apps TA-R21): the page id stays.
+        let mut facts = facts.clone();
+        let place = facts["workspaceId"]
+            .as_str()
+            .is_some_and(|id| !matches!(self.store.is_app_place(id), Ok(false)));
+        if let (true, Some(map)) = (place, facts.as_object_mut()) {
+            map.retain(|key, _| key != "workspaceId");
+        }
         let written =
             self.store
                 .record_identity_audit_event(who, event, facts.to_string().as_bytes());
@@ -421,7 +440,7 @@ impl<'a> Changer<'a> {
         Ok((!there.link).then_some(folder))
     }
 
-    fn why_no_row(&self, page: &PageRow) -> Result<Refusal, Refusal> {
+    pub(crate) fn why_no_row(&self, page: &PageRow) -> Result<Refusal, Refusal> {
         let Some(folder) = self.unmoved_folder(page)? else {
             return Ok(Refusal::NotFound);
         };
@@ -481,7 +500,18 @@ impl<'a> Changer<'a> {
                 None => Ok(()),
             };
         };
-        self.alone(&page.space_id, || self.delete_locked(&page, kind, asker))
+        self.alone(&page.space_id, || self.delete_locked(&page, kind, asker))?;
+        self.remove_dead_place(&page.space_id);
+        Ok(())
+    }
+
+    /// After an app is deleted, its own place goes too (team-apps TA-R15). What can't be removed
+    /// now goes in the next clean-up: the delete itself is done.
+    fn remove_dead_place(&self, space_id: &str) {
+        let removed = crate::app_place::removal::remove_if_dead(self.store, self.layout, space_id);
+        if let Err(e) = removed {
+            tracing::error!("the own place of a deleted app was not removed: {e}");
+        }
     }
 
     fn delete_locked(
@@ -522,6 +552,19 @@ impl<'a> Changer<'a> {
             forget_picture(tx, &page.page_id)?;
             let forgotten = crate::page_calls::forget_calls_in(tx, &page.page_id)?;
             mark.id = begin_in(tx, &mark)?;
+            if kind == RemovalKind::Data {
+                let mut detail = json!({ crate::app_events::REMOVAL: mark.id });
+                if asker.as_admin {
+                    detail["asAdmin"] = json!(true);
+                }
+                crate::app_events::add_event_in(
+                    tx,
+                    &page.page_id,
+                    &asker.user_id,
+                    crate::app_events::DATA_DELETED,
+                    &detail,
+                )?;
+            }
             Ok(forgotten)
         })?;
         (self.watch)(Step::Marked);
@@ -547,7 +590,9 @@ impl<'a> Changer<'a> {
 
     /// Finishes a delete that was cut off or failed (DS-R340). A failure is counted.
     pub fn finish(&self, mark: &Removal) -> Result<(), Refusal> {
-        self.alone(&mark.space_id, || self.finish_locked(mark))
+        self.alone(&mark.space_id, || self.finish_locked(mark))?;
+        self.remove_dead_place(&mark.space_id);
+        Ok(())
     }
 
     fn finish_locked(&self, mark: &Removal) -> Result<(), Refusal> {
@@ -599,11 +644,18 @@ impl<'a> Changer<'a> {
             let facts = self.facts(id, Cause::NewApp, &mark.asker.user_id)?;
             match history.clear(id, &facts, HISTORY_WAIT) {
                 Ok(cleared) => {
+                    // Already empty: a delete that was cut off has counted it, or the start has.
+                    if !cleared.unchanged {
+                        self.store.raise_change_no(id);
+                    }
                     left = Some(cleared.version);
                 }
                 Err(e) => {
                     // Nothing is deleted yet: the person gets a no, and nothing happens later.
-                    if fresh && self.history_state(id) == before {
+                    let changed = self.history_state(id) != before;
+                    if changed {
+                        self.store.raise_change_no(id);
+                    } else if fresh {
                         self.store.take_back_removal(mark.id)?;
                     }
                     return Err(match Reason::from(e) {

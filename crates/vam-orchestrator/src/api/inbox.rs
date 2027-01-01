@@ -29,6 +29,7 @@ use super::{
 use crate::error::OrchestratorError;
 use crate::inbox::{QueuedCaller, QueuedStart};
 use crate::inbox_store::{NewInboxRow, NewQueuedRun, MAX_TEXT_BYTES};
+use crate::session::SessionRecord;
 
 /// Why a busy workspace cannot take the message as a steer or a queued message.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -92,6 +93,23 @@ fn busy_run(state: &AppState, workspace_id: &str) -> Result<Option<Busy>, Orches
     busy_run_on(&state.store, workspace_id)
 }
 
+/// The live session in which an agent works. An app's machine with no run on it is none
+/// (FA-R164): what starts or writes in the workspace puts it away first.
+pub(super) fn working_session_on(
+    store: &crate::workflow::SqliteWorkflowStore,
+    workspace_id: &str,
+) -> Result<Option<SessionRecord>, OrchestratorError> {
+    let Some(active) = find_active_session_on_workspace(store, workspace_id)? else {
+        return Ok(None);
+    };
+    if store.session_origin(&active.session_id)? == "app"
+        && !store.session_has_live_run(&active.session_id)?
+    {
+        return Ok(None);
+    }
+    Ok(Some(active))
+}
+
 /// The run that holds the workspace, read from the store alone: a delegated child is queued
 /// behind it when `delegate_run` records the child (PA-3.7, PA-R215).
 pub(crate) fn holding_run_on(
@@ -99,6 +117,29 @@ pub(crate) fn holding_run_on(
     workspace_id: &str,
 ) -> Result<Option<String>, OrchestratorError> {
     Ok(busy_run_on(store, workspace_id)?.map(|busy| busy.run_id))
+}
+
+/// Begins the `run_inbox.run_id` of a message that waits behind an app's machine that could not
+/// be ended. No run has such an id: the queue starter looks only at the workspace for it.
+const BEHIND_APP_MACHINE: &str = "app-machine:";
+
+/// What a recorded start that answered Busy waits behind: the run that holds the workspace, else
+/// the app's machine that is still there, which the start could not end. Such a start so gets the
+/// waiting window it has behind a live run, and is not tried for ever.
+pub(crate) fn behind_busy_start(
+    store: &crate::workflow::SqliteWorkflowStore,
+    workspace_id: &str,
+) -> Option<String> {
+    if let Some(run_id) = holding_run_on(store, workspace_id).ok()? {
+        return Some(run_id);
+    }
+    let live = store.live_session_on_workspace(workspace_id).ok()??;
+    (live.origin == "app").then(|| format!("{BEHIND_APP_MACHINE}{}", live.session_id))
+}
+
+/// Whether what a queued message waits behind is an app's machine, and no run.
+pub(crate) fn is_app_machine(behind: &str) -> bool {
+    behind.starts_with(BEHIND_APP_MACHINE)
 }
 
 fn busy_run_on(
@@ -112,7 +153,7 @@ fn busy_run_on(
             run_id: "unknown".to_string(),
         }));
     }
-    if let Some(active) = find_active_session_on_workspace(store, workspace_id)? {
+    if let Some(active) = working_session_on(store, workspace_id)? {
         let run_id = store
             .find_run_id_for_session(&active.session_id)?
             .unwrap_or_else(|| "unknown".to_string());
@@ -723,4 +764,70 @@ fn queued_message_response(state: &AppState, receipt: InboxReceipt) -> Result<Re
     };
     let (code, json) = json_response_accepted("vam.v1.SendRunMessageResponse", &resp)?;
     Ok(json_http_response(code, json))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::workflow::SqliteWorkflowStore;
+
+    fn sql(store: &SqliteWorkflowStore, statement: &str) {
+        store
+            .connection
+            .lock()
+            .unwrap()
+            .execute(statement, [])
+            .unwrap();
+    }
+
+    /// Queued messages, handed-over tasks, reports and replies all ask this.
+    #[test]
+    fn an_apps_machine_alone_holds_no_workspace_and_every_run_still_does() {
+        let store = SqliteWorkflowStore::in_memory().unwrap();
+        store.create_user("u", "u").unwrap();
+        store
+            .create_app_session("s-app", "k", "vm", "ws", "u", 64)
+            .unwrap();
+        let held = || holding_run_on(&store, "ws").unwrap();
+        assert_eq!(held(), None);
+        // A run that has ended on the app's machine.
+        sql(
+            &store,
+            "INSERT INTO runs (run_id, state, revision, session_id) \
+             VALUES ('sys-1', 'SUCCEEDED', 1, 's-app')",
+        );
+        assert_eq!(held(), None);
+        // A live and a parked run on it.
+        for state in ["RUNNING", "PAUSED"] {
+            sql(&store, &format!("UPDATE runs SET state = '{state}'"));
+            assert_eq!(held().as_deref(), Some("sys-1"), "{state}");
+        }
+        sql(&store, "UPDATE runs SET state = 'SUCCEEDED'");
+
+        // A parked run's reservation, and a run that waits to be resumed, behind the machine.
+        sql(
+            &store,
+            "INSERT INTO runs (run_id, state, revision) VALUES ('run-parked', 'PAUSED', 1), \
+             ('run-resume', 'RUNNING', 1)",
+        );
+        store
+            .reserve_workspace("ws", "run-parked", i64::MAX)
+            .unwrap();
+        assert_eq!(held().as_deref(), Some("run-parked"));
+        sql(&store, "DELETE FROM run_reservations");
+        sql(
+            &store,
+            "INSERT INTO run_resume (run_id, state, reason, workspace_id, prior_session_id, \
+             created_at, updated_at) VALUES ('run-resume', 'pending', '', 'ws', '', 0, 0)",
+        );
+        assert_eq!(held().as_deref(), Some("run-resume"));
+        sql(&store, "DELETE FROM run_resume");
+
+        // A run's own machine.
+        sql(&store, "UPDATE sessions SET observed_state = 'TERMINATED'");
+        store
+            .create_session_with_owner("s-run", None, "vm-run", "ws", "default", "u")
+            .unwrap();
+        assert!(held().is_some());
+    }
 }

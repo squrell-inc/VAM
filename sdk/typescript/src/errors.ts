@@ -88,6 +88,21 @@ const APP_DATA: ReadonlySet<unknown> = new Set<AppDataErrorCode>([
 
 const QUOTA = /^(app_run_quota|app_space_rate):.*?(\d+)s\s*$/s;
 
+/** What a `LevelError` is about. */
+export type LevelErrorCode = "level_too_low" | "level_not_allowed" | "approvers_only";
+
+/** A level on a shared app is too low for the press, the button is for approvers only, or a level
+ *  can't be given to the whole company. */
+export class LevelError extends VamError {
+  readonly errorCode: LevelErrorCode;
+
+  constructor(base: VamError, errorCode: LevelErrorCode) {
+    super(base.status, base.code, base.message, false);
+    this.name = "LevelError";
+    this.errorCode = errorCode;
+  }
+}
+
 /** Turn an error answer into the most specific error class. */
 export function toError(status: number, bodyText: string, retryAfterHeader: string | null): VamError {
   let code = "UNKNOWN";
@@ -115,6 +130,13 @@ export function toError(status: number, bodyText: string, retryAfterHeader: stri
   const base = new VamError(status, code, message, retryable, retryAfter);
   if (APP_DATA.has(body["errorCode"])) {
     return new AppDataError(base, body["errorCode"] as AppDataErrorCode, body);
+  }
+  if (body["errorCode"] === "level_too_low" || body["errorCode"] === "approvers_only") {
+    return new LevelError(base, body["errorCode"]);
+  }
+  // The audience route names this one at the start of its message.
+  if (status === 400 && message.startsWith("level_not_allowed:")) {
+    return new LevelError(base, "level_not_allowed");
   }
   if (status === 403 && /limit/i.test(message)) return new LimitDeniedError(base);
   return base;

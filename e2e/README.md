@@ -43,6 +43,9 @@ stdout and stderr (`/tmp/vam-fc-*`). CI runs it in the advisory `firecracker` jo
 `needs`, so a new firecracker scenario joins the lane without a CI change. Not combinable with
 `--smoke`.
 
+A scenario with `onlyNamed: true` runs only when `--scenarios` names it (never with `--all`, `--smoke`, `--tags` or the
+lane's own selection), and then on either lane. `--firecracker --scenarios a,b` runs exactly those.
+
 A pull request that does not need the paid lane carries the `skip-vm-lane` label: the `changes`
 job then sets `vm=false` and the `firecracker` job does not start. Push and `workflow_dispatch`
 runs ignore the label. The label is read when the run starts, so open such a PR as a draft (a draft
@@ -241,6 +244,25 @@ publish (the maker's list price, `bench/prices.json`). When the sum passes the c
 not killed), writes `bench-results.json` with `stoppedAt: "max-usd"`, `maxUsd` and `spendMicro`, and exits 3. A trial
 whose cost is unknown stops the run too (`stoppedAt: "cost-missing"`). A stopped result is never copied to `bench/results`.
 Under `--mock` the cap counts 1 micro-USD per token, so it can be tried for free.
+
+`--stop-run-usd <amount>` (with `--bench`) also stops a running trial through `POST /v1/runs/{id}/stop`, once the calls it
+has made cost that much or one has no known cost. `--reserve-usd <amount>` (with `--max-usd`) starts no trial unless that
+much of the cap is left (`stoppedAt: "reserve-usd"`, exit 3). `bench.yml` takes both as `stop_run_usd` and `reserve_usd`.
+
+**The CRM from one message** (task set 0.9.0, full-apps FA-R430). Its guards are in its scenario (`model.money`), so a paid
+run has them with no flag; flags can only make them stricter.
+
+- The free run goes first: `scripts/e2e/run.sh --bench --mock --scenarios a-model-builds-a-crm-from-one-message`. It
+  exits 1 if a trial does not pass. `bench.yml` runs it itself before a paid run and stops there if it fails.
+- A run is stopped at 0.90 USD recorded, or earlier, once two more calls could pass 1 USD. The node is started with
+  `VAMD_MAX_OUTPUT_TOKENS`, what 0.08 USD buys of the model (8,000 for Claude Sonnet 5.6, 16,000 at most). A run that
+  did not end by itself counts one more uncached call. No run starts with less than 1 USD left.
+- These are estimates of what a call can cost: a tool round is taken to add at most 10,000 tokens, and a prompt that
+  was read from the cache to be read from it again in the next call.
+- The 3 USD are for all dispatches together and are held by hand: every paid run prints what the task has counted so
+  far, and the next one takes that as `--spent-usd` (`spent_usd`), `0` for the first. Without it a paid run is refused.
+  `bench.yml` also refuses two models in one dispatch and "Re-run jobs". A dispatch that died without printing the
+  figure counts as 1 USD for each trial it started.
 
 `--grid <names>` (with `--bench`) runs each trial as the control and then once per name with one switch changed
 (`loop-detect`, `repair-budget`, `thinking-keep`, `tool-search`, `capability-map`, `judge`; see
@@ -676,7 +698,8 @@ without a `username` a refused create is class `harness`. `world/org-member-emai
   (a path from the repo root) with an empty environment plus `VAM_URL`, `VAM_APP_KEY` and `VAM_APP_ID`
   (the `app` piece `as`), `VAM_MODEL` (the run's model), `VAM_MOCK_SCRIPT` (text to append to every
   prompt so the mock finds the scenario's script; empty for a real model), `VAM_OWNER_TOKEN` (the key of the `org` piece `ownerAs`, only when named) and
-  `NODE_EXTRA_CA_CERTS`. `exit` is `ok` or `fail` and is required; `contains` and `absent` read the combined
+  `NODE_EXTRA_CA_CERTS`, `VAM_OUT` (the run's folder), `VAM_LOG` (vamd's log) and the host's `VAM_SPEED_*`
+  settings. `exit` is `ok` or `fail` and is required; `contains` and `absent` read the combined
   output; `sends` lists the `e2e-step:<label>` labels of the model messages the script sends, so `check`
   can match them with the `mock:` rules. Keys are scrubbed from the failure text. A script that is not in the
   tree yet, a wrong exit, a missing text or a hang (`timeout`, 60 s by default) is `product`; a missing
@@ -797,6 +820,11 @@ without a `username` a refused create is class `harness`. `world/org-member-emai
   words). A write goes out with a fresh `Idempotency-Key` per request, so the requests never replay
   one another. `expect: { flood: { answers: [{ status: 200, count: 5 }, { status: 429, errorCode: app_busy, count: 1 }] } }`
   checks exact counts of answers by status and, when given, the body's `errorCode` (else `code`).
+- `together: { as: <org alias>, requests: [{ method, path, body, status, fields }], oneOf }` sends
+  2 to 8 different requests at the same moment and judges each answer: `status` is exact and
+  `fields` are matched as in `identity-request`. `method` is `post` unless given, a POST without
+  `body` sends `{}`, and each write goes out with a fresh `Idempotency-Key`. Each waits up to 90 s.
+  `oneOf` names fields that exactly one of the answers has, so either order of the two passes.
 - `sleep: { secs: 12 }` waits 1 to 60 seconds, for a timer on the node such as an idle sweep.
 - `GET /v1/approvals` is read page by page (`pagination.nextPageToken` as `pageToken`) when a
   node pages it.
@@ -979,6 +1007,9 @@ count. Duplicates are counted here, never by the journal under test.
 - `space-of-app: { space, app, ref }` stops vamd, makes the personal Space the shared App's Space of
   that ref, and starts vamd. A shared App's own runs can't publish a page, but Spaces from before
   App switches existed hold published apps; this makes one. A Space that isn't there is `env`.
+- `place-of-app: { page, as }` reads from the node's database the `spaceId` of the app's own place
+  (the Space whose `app_place_of` is the page), which no answer shows, and keeps it as `{{<as>}}`.
+  A database without the column, or an app with no place, is `product`.
 - `wait-suspended: {}` waits (up to 90s: the keep-warm sweep runs once a minute) until a folder
   under the node's drive9 `suspend/` is sealed (its three `.enc` files there, no plaintext file
   left), so the parked run was suspended. None is `product`.

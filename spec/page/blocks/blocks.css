@@ -247,16 +247,45 @@ summary.vam-b-section-title { cursor: pointer; }
 /* No background and no line: in the text colour, or in red. */
 .vam-b-btn.vam-b-quiet { background: none; border-color: transparent; }
 .vam-b-btn.vam-b-quiet[data-tone=danger] { color: var(--b-danger); }
-.vam-b-confirm { padding: 20px; border: 1px solid var(--b-edge); border-radius: var(--b-wide); background: var(--b-raised); color: var(--b-ink); max-width: min(24rem, 90vw); box-shadow: var(--b-lift); white-space: normal; }
+.vam-b-confirm { padding: 20px; border: 1px solid var(--b-edge); border-radius: var(--b-wide); background: var(--b-raised); color: var(--b-ink); max-width: min(24rem, 90vw); box-shadow: var(--b-lift); white-space: normal; overflow-wrap: break-word; }
 .vam-b-confirm::backdrop { background: var(--b-dim); }
 .vam-b-confirm-text { margin: 0 0 var(--b-mid); }
 .vam-b-confirm-buttons { display: flex; gap: var(--b-sp); justify-content: flex-end; }
+/* A long label breaks inside its own button, at most four lines of it show, and Cancel keeps its size. */
+.vam-b-confirm-buttons > .vam-b-btn { align-items: safe center; max-height: 92px; overflow: hidden; overflow-wrap: anywhere; }
+.vam-b-confirm-buttons > .vam-b-cancel { flex: none; }
+/* Under a long text the buttons stay in view, so the text is read from its start. */
+@media (min-height: 240px) {
+  .vam-b-confirm-buttons { position: sticky; bottom: -20px; margin: -8px 0 -20px; padding: 8px 0 20px; background: var(--b-raised); }
+}
 .vam-b-btn:focus-visible, .vam-b-search:focus-visible, .vam-b-field :focus-visible, .vam-b-tabradio:focus-visible ~ .vam-b-tablist { outline: 3px solid var(--b-ring); outline-offset: 1px; }
 
 .vam-b-chart { margin: 0; display: flex; flex-direction: column; gap: var(--b-sp); }
+/* It measures its own box, and is stretched, because a box that does so has no width of its own. */
+.vam-b-chart:has(svg) { container-type: inline-size; width: 100%; }
 .vam-b-chart svg { width: 100%; height: auto; display: block; }
 .vam-b-chart svg.vam-b-pie { max-width: 260px; margin: 0 auto; }
+/* A drawing is --b-w units wide, and its letters are --b-k of the box inside its padding: 10 to 16 px from
+ * 246 px, which is a box of 280, to 1200. In a
+ * small box they are large for the drawing, and the labels marked odd hide (FA-R304). */
+.vam-b-chart svg { --b-k: .041; }
+.vam-b-w320 { --b-w: 320; }
+.vam-b-w720 { --b-w: 720; }
 .vam-b-axis { fill: var(--b-soft); font-size: 11px; }
+.vam-b-x, .vam-b-y { font-size: calc(var(--b-w, 480) * var(--b-k) * 1px); }
+.vam-b-x { dominant-baseline: hanging; }
+.vam-b-y { dominant-baseline: central; }
+.vam-b-odd { display: none; }
+@container (min-width: 390px) {
+  .vam-b-chart svg { --b-k: .0257; }
+}
+@container (min-width: 620px) {
+  .vam-b-chart svg { --b-k: .0162; }
+  .vam-b-odd { display: inline; }
+}
+@container (min-width: 980px) {
+  .vam-b-chart svg { --b-k: .011; }
+}
 .vam-b-axisline, .vam-b-grid-line { stroke: var(--b-edge); stroke-width: 1; fill: none; }
 .vam-b-grid-line { stroke-dasharray: 3 4; }
 .vam-b-s0 { --b-s: var(--b-c1); }
@@ -273,8 +302,49 @@ summary.vam-b-section-title { cursor: pointer; }
 .vam-b-legend { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px var(--b-mid); font-size: 0.8125rem; }
 .vam-b-legend li { min-width: 0; }
 .vam-b-key { display: inline-block; width: 10px; height: 10px; margin-right: 6px; border-radius: calc(var(--b-round) / 4); background: var(--b-s); }
+/* The value card of a category, under the mouse or a finger. None of it is on paper. */
+.vam-b-hit { fill: transparent; }
+.vam-b-wedge { fill: var(--b-s); opacity: 0; }
+.vam-b-guide { stroke: var(--b-soft); }
+.vam-b-guide, .vam-b-tip { visibility: hidden; pointer-events: none; }
+.vam-b-tip > rect { fill: var(--b-raised); stroke: var(--b-edge); }
+.vam-b-tip > text { fill: var(--b-ink); font-size: 11px; }
+.vam-b-tip > circle { fill: var(--b-s); }
+.vam-b-axisline ~ * .vam-b-tip > * { transform: scale(calc(var(--b-w, 480) * var(--b-k) / 11)); }
+@media screen {
+  .vam-b-at:hover > .vam-b-hit { fill: var(--b-hover); }
+  .vam-b-at:hover > * { visibility: visible; opacity: 1; }
+  /* A pie's other slices fade. Its legend answers too, for the first twelve, where there are cards. */
+  .vam-b-slice:has(~.vam-b-at:hover),
+  .vam-b-chart:has(li:nth-child(-n+12):hover) .vam-b-slice:has(~g) { opacity: 0.35; }
+  .vam-b-chart:has(li:nth-child(1):hover) .vam-b-pie>g:nth-of-type(1) *,
+  .vam-b-chart:has(li:nth-child(2):hover) .vam-b-pie>g:nth-of-type(2) *,
+  .vam-b-chart:has(li:nth-child(3):hover) .vam-b-pie>g:nth-of-type(3) *,
+  .vam-b-chart:has(li:nth-child(4):hover) .vam-b-pie>g:nth-of-type(4) *,
+  .vam-b-chart:has(li:nth-child(5):hover) .vam-b-pie>g:nth-of-type(5) *,
+  .vam-b-chart:has(li:nth-child(6):hover) .vam-b-pie>g:nth-of-type(6) *,
+  .vam-b-chart:has(li:nth-child(7):hover) .vam-b-pie>g:nth-of-type(7) *,
+  .vam-b-chart:has(li:nth-child(8):hover) .vam-b-pie>g:nth-of-type(8) *,
+  .vam-b-chart:has(li:nth-child(9):hover) .vam-b-pie>g:nth-of-type(9) *,
+  .vam-b-chart:has(li:nth-child(10):hover) .vam-b-pie>g:nth-of-type(10) *,
+  .vam-b-chart:has(li:nth-child(11):hover) .vam-b-pie>g:nth-of-type(11) *,
+  .vam-b-chart:has(li:nth-child(12):hover) .vam-b-pie>g:nth-of-type(12) * { visibility: visible; opacity: 1; }
+}
+/* iOS only gives a finger the hover of what looks pressable. */
+@media (hover: none) {
+  .vam-b-at, .vam-b-chart:has(.vam-b-at) li { cursor: pointer; }
+}
 
 .vam-b-html { display: block; }
+
+/* An HTML part of an app: nothing of it is drawn outside its box, so it can't lie over VAM's own pieces (FA-R319).
+ * The room around it keeps the ring of a focused field. In a widget it moves nowhere (FA-R323). */
+.vam-b-part { display: flow-root; contain: paint; margin: -4px; padding: 4px; }
+/* A drawing of a part has no colour of its own, so it takes that of the text, or SVG's black would be lost in a
+ * dark page. A `fill` that the part writes stays, and so does every class (FA-R323). */
+:where(.vam-b-part svg:not([fill], [fill] *)) { fill: currentColor; }
+:root[data-vam-widget] .vam-b-part form.vam-b-go { display: none; }
+:root[data-vam-widget] .vam-b-part button.vam-b-go { pointer-events: none; }
 
 /* The choices of a Filter: radio buttons that look like round marks. */
 .vam-b-filter { display: flex; flex-direction: column; gap: var(--b-mid); }
@@ -323,6 +393,14 @@ summary.vam-b-section-title { cursor: pointer; }
 :root[data-vam-widget] .vam-b-filterbar, :root[data-vam-widget] .vam-b-opens, :root[data-vam-widget] .vam-b-item > .vam-b-opener { display: none; }
 :root[data-vam-widget] .vam-b-opener { pointer-events: none; }
 :root[data-vam-widget] .vam-b-opener::after { content: none; }
+
+/* Moves between the screens of an app (FA-R246). In a row a move looks like a link. A widget has no Back, no move's
+ * form and no pages, and a move is its label (FA-R262). */
+.vam-b-actions > .vam-b-go > .vam-b-btn { padding-inline: 0; border-color: transparent; background: none; color: var(--b-link); text-decoration: underline; }
+.vam-b-pages { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 12px; }
+.vam-b-pageof { color: var(--b-soft); font-size: 0.8125rem; }
+:root[data-vam-widget] .vam-b-form.vam-b-go, :root[data-vam-widget] .vam-b-goback, :root[data-vam-widget] .vam-b-pages { display: none; }
+:root[data-vam-widget] .vam-b-bform.vam-b-go > .vam-b-btn { min-height: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-decoration: none; pointer-events: none; }
 
 /* The menu of an app and its screens. In a widget and on paper there is no menu: the screens stand under the
  * title, and on paper each one after the first starts on a new sheet (AL-R220, R223). */
@@ -459,7 +537,7 @@ summary.vam-b-section-title { cursor: pointer; }
   .vam-b-btn { transition: background-color var(--b-tone-time), outline-color var(--b-tone-time), transform var(--b-dip); }
   .vam-b-btn:active { transform: scale(0.96); }
   .vam-b-card, .vam-b-stat { transition: transform var(--b-lift-time) var(--b-ease), box-shadow var(--b-lift-time); }
-  .vam-b-confirm:popover-open, .vam-b-morelist:popover-open { animation: vam-b-pop var(--b-open-time) var(--b-ease); }
+  .vam-b-confirm:popover-open, .vam-b-confirm[open], .vam-b-morelist:popover-open { animation: vam-b-pop var(--b-open-time) var(--b-ease); }
   .vam-b-dialog[open], .vam-b-menu:popover-open { animation: vam-b-pop var(--b-open-time) var(--b-ease); }
   .vam-b-detail[open], .vam-b-detail:popover-open { animation: vam-b-slide var(--b-open-time) var(--b-ease); }
   /* The launch, once in an app: all of it ends within a second. The app sets the mark (AL-R250). */
@@ -488,7 +566,7 @@ summary.vam-b-section-title { cursor: pointer; }
 /* The parts of pop-ups and filters, apart from the rule above because that one is in every page (AL-R342). The
  * button that opens a row prints as what it holds. */
 @media only print {
-  .vam-b-dialog, .vam-b-detail, .vam-b-menu, .vam-b-filterbar, .vam-b-item > .vam-b-opener { display: none; }
+  .vam-b-dialog, .vam-b-detail, .vam-b-menu, .vam-b-confirm, .vam-b-filterbar, .vam-b-item > .vam-b-opener { display: none; }
   td > .vam-b-btn.vam-b-opener { display: inline-flex; }
   .vam-b-opener::after { content: none; }
 }

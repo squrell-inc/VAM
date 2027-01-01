@@ -1,0 +1,54 @@
+id: a-search-keeps-to-the-path-rules
+title: A search follows the rules that say what may be read
+description: >
+  The App's limit keeps one folder from being read. A search of the whole workspace is refused without naming the folder, and a search of another folder finds its files. A rule written with a short path holds for read_file too. BA-R102, BA-R150, BA-R152, BA-R153.
+tags: [apps, workspace]
+needs: process
+given:
+  - org-admin
+  - org-publisher
+  - agent-with-every-file-tool
+  - shared-app-every-file-tool
+when:
+  - identity-request: { as: org-admin, credential: key, method: put, path: "/v1/apps/{{app:shared-app-every-file-tool}}/limit", status: 200, body: { policy: "forbid (principal in App::\"{{app:shared-app-every-file-tool}}\", action == Action::\"ReadFile\", resource) when { context has path && context.path like \"/mnt/drive9/workspace/closed/*\" }; forbid (principal in App::\"{{app:shared-app-every-file-tool}}\", action == Action::\"ExecuteTool\", resource == Tool::\"read_file\") when { context has path && context.path like \"short/*\" };" } }
+  - identity-request: { as: shared-app-every-file-tool, credential: app-key, method: post, path: "/v1/apps/{{app:shared-app-every-file-tool}}/spaces", status: 201, body: { ref: c }, remember: { field: spaceId, as: sp } }
+  - chat: { text: "e2e-step:closed Save the key", app: shared-app-every-file-tool, space: "{{sp}}", wait: true }
+  - chat: { text: "e2e-step:open Save the note", app: shared-app-every-file-tool, space: "{{sp}}", wait: true }
+  - chat: { text: "e2e-step:all Find it everywhere", app: shared-app-every-file-tool, space: "{{sp}}", wait: true }
+  - expect: { event: policy.decided, tool: grep, fields: { disposition: DENY } }
+  - chat: { text: "e2e-step:notes Find it in notes", app: shared-app-every-file-tool, space: "{{sp}}", wait: true }
+  - expect: { event: tool.completed, tool: grep, fields: { stdout_preview: "a.txt:1:needle in notes" } }
+  - chat: { text: "e2e-step:short Read the short one", app: shared-app-every-file-tool, space: "{{sp}}", wait: true }
+then:
+  - expect: { event: policy.decided, tool: read_file, fields: { disposition: DENY } }
+  - expect:
+      receipt:
+        fields:
+          receipt.toolCalls.lines.0.tool: read_file
+          receipt.toolCalls.lines.0.decision: denied
+guards:
+  - vam:crates/vam-orchestrator/src/security.rs
+  - vam:crates/vam-security/src/engine.rs
+  - vam:crates/vam-security/src/path_rules.rs
+mock:
+  - when: { step: closed, stepStart: true }
+    reply: { toolCall: { name: write_file, args: { path: closed/key.txt, content: "needle in closed\n" } } }
+  - when: { step: closed }
+    reply: { text: done }
+  - when: { step: open, stepStart: true }
+    reply: { toolCall: { name: write_file, args: { path: notes/a.txt, content: "needle in notes\n" } } }
+  - when: { step: open }
+    reply: { text: done }
+  - when: { step: all, stepStart: true }
+    reply: { toolCall: { name: grep, args: { pattern: needle } } }
+  - when: { step: all }
+    reply: { text: done }
+  - when: { step: notes, stepStart: true }
+    reply: { toolCall: { name: grep, args: { pattern: needle, path: notes } } }
+  - when: { step: notes }
+    reply: { text: done }
+  - when: { step: short, stepStart: true }
+    reply: { toolCall: { name: read_file, args: { path: /mnt/drive9/workspace/short/x.txt } } }
+  - when: { step: short }
+    reply: { text: done }
+status: active

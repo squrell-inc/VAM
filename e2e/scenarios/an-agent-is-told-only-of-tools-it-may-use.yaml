@@ -1,0 +1,32 @@
+id: an-agent-is-told-only-of-tools-it-may-use
+title: An agent is told only of the connection tools it may use
+description: >
+  The agent may use eleven of the twelve tools of one connection and none of another's: its instructions name the eleven, do not name the denied one, and carry no note of the second connection.
+tags: [chat, connectors]
+needs: process
+given:
+  - org-member
+  - mock-toolbox-server
+  - mock-sync-server
+  - agent-that-reads-the-toolbox-but-not-exchange-rates
+when:
+  - connector-connect: { id: box, url: "https://mcp.toolbox.example/mcp", piece: mock-toolbox-server, as: org-member }
+  - identity-request: { as: org-member, credential: key, method: post, path: /v1/mcp/connections/box/refresh, status: 200, body: { approveDrift: true } }
+  - connector-connect: { id: sync, url: "https://mcp.sync.example/mcp", piece: mock-sync-server, as: org-member }
+  - identity-request: { as: org-member, credential: key, method: post, path: /v1/mcp/connections/sync/refresh, status: 200, body: { approveDrift: true } }
+  - chat: { text: "e2e-step:told Say what you can use", agent: agent-that-reads-the-toolbox-but-not-exchange-rates, as: org-member }
+then:
+  - expect: { run: succeeded }
+  - expect: { thread: { role: assistant, contains: "Told only of allowed tools." } }
+guards:
+  - vam:crates/vam-runtime/src/skills.rs
+  - vam:crates/vam-runtime/src/agent.rs
+  - vam:crates/vam-orchestrator/src/mcp_registry.rs
+mock:
+  - when:
+      step: told
+      systemAt: { index: 0, contains: ["- `box__toolbox_get_invoice`", "- `box__toolbox_list_refunds`"], lacks: ["box__toolbox_get_exchange_rate", "mcp-sync", "sync__sync_data"] }
+    reply: { text: Told only of allowed tools. }
+  - when: { step: told }
+    reply: { text: Told of a tool it may not use. }
+status: active

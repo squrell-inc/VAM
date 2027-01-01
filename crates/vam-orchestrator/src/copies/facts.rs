@@ -132,10 +132,14 @@ pub(crate) fn of_app(
         (page, version, data_set, workspace, agent_urn)
     };
     let mut audience_user_ids = match page.audience.as_str() {
-        "users" => store.page_audience_user_ids(page_id)?,
+        // With `org`, only an app keeps names beside the company (team-apps TA-R61).
+        "users" | "org" => store.page_audience_user_ids(page_id)?,
         _ => Vec::new(),
     };
     audience_user_ids.sort();
+    let org_level = store.page_org_level(page_id)?;
+    let audience_levels = store.page_audience_levels(page_id)?;
+    let approvers = store.page_approvers(page_id)?;
     let agent = agent_of(store, &page, &agent_urn, &audience_user_ids)?;
     Ok(Some(AppFacts {
         page: PageFacts {
@@ -152,6 +156,9 @@ pub(crate) fn of_app(
             template_scope: page.template_scope,
             audience: page.audience,
             audience_user_ids,
+            org_level: org_level.map(|level| level.as_str().to_string()),
+            audience_levels,
+            approvers,
         },
         workspace,
         agent,
@@ -167,7 +174,8 @@ fn workspace_in(
 ) -> rusqlite::Result<Option<(WorkspaceFacts, Option<String>)>> {
     let space = conn
         .query_row(
-            "SELECT label, owner_user_id, app_id, agent_urn FROM spaces WHERE space_id = ?1",
+            "SELECT label, owner_user_id, app_id, agent_urn, app_place_of IS NOT NULL
+             FROM spaces WHERE space_id = ?1",
             [space_id],
             |r| {
                 Ok((
@@ -175,11 +183,12 @@ fn workspace_in(
                     r.get::<_, String>(1)?,
                     r.get::<_, Option<String>>(2)?,
                     r.get::<_, Option<String>>(3)?,
+                    r.get::<_, bool>(4)?,
                 ))
             },
         )
         .optional()?;
-    let Some((label, owner_user_id, app_id, agent_urn)) = space else {
+    let Some((label, owner_user_id, app_id, agent_urn, app_place)) = space else {
         return Ok(None);
     };
     let app = conn
@@ -216,6 +225,7 @@ fn workspace_in(
         owner_user_id,
         app,
         ref_key,
+        app_place,
     };
     Ok(Some((facts, agent_urn.filter(|urn| !urn.is_empty()))))
 }

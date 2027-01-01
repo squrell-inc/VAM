@@ -4,6 +4,7 @@ use axum::extract::{Path, State};
 use axum::http::HeaderMap;
 use axum::response::Response;
 use axum::routing::{get, post, put};
+use serde_json::Value;
 
 use crate::api::auth::{require_idempotency_key, AuthContext};
 use crate::api::error::{json_response, parse_json_body, ApiError};
@@ -128,11 +129,17 @@ async fn deactivate_user(
         return Err(OrchestratorError::InvalidContract("user_id is required".into()).into());
     }
     let user = state.store.deactivate_user(&user_id)?;
+    // Asked again for a closed account, this is what is still to pass on (team-apps TA-R208).
+    let shared = state.store.shared_apps_of(&user.user_id)?;
     let resp = DeactivateUserResponse {
         user: Some(user_account(user)),
     };
     let (code, json) = json_response("vam.v1.DeactivateUserResponse", &resp)?;
-    Ok(json_http_response(code, json))
+    // By hand: the shape of the messages would leave out an empty list, a zero and a `false`.
+    let mut body: Value = serde_json::from_str(&json)
+        .map_err(|e| OrchestratorError::Core(format!("the answer is no JSON: {e}")))?;
+    body["sharedApps"] = Value::Array(shared);
+    Ok(json_http_response(code, body.to_string()))
 }
 
 async fn reset_user_password(

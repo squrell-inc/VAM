@@ -9,9 +9,10 @@
 
 use std::collections::HashMap;
 
+use chrono::Duration;
 use rusqlite::params;
 
-use super::{Fact, Store, FACT_COLS};
+use super::{fmt_ts, Fact, Store, FACT_COLS};
 use crate::error::MemoryError;
 use crate::similar::Candidate;
 
@@ -34,6 +35,31 @@ pub struct VectorRow {
 pub struct PendingText {
     pub fact_id: String,
     pub text: String,
+}
+
+/// A fact that `suggest` may show, with its vector of the asked record if it has one.
+pub struct Suggestable {
+    pub id: String,
+    /// `personal` or `about_you`.
+    pub scope: String,
+    pub text: String,
+    /// The day it holds from, as `recall` answers it.
+    pub date: String,
+    pub vector: Option<Vec<f32>>,
+}
+
+/// The stored vector, if it has the right length and was made from `text`.
+fn vector_of(
+    text: &str,
+    blob: Option<Vec<u8>>,
+    text_sha256: Option<String>,
+    dims: usize,
+) -> Option<Vec<f32>> {
+    let of_text = text_sha256 == Some(super::sha256_hex(text));
+    blob.filter(|b| of_text && b.len() == dims * 4).map(|b| {
+        let float = |c: &[u8]| f32::from_le_bytes([c[0], c[1], c[2], c[3]]);
+        b.chunks(4).map(float).collect()
+    })
 }
 
 /// Where vectors are kept and searched.
@@ -231,14 +257,50 @@ impl Store {
             let rows = st.query_map(params![key, record_id, dims as i64, other], |r| {
                 let text: String = r.get(1)?;
                 let blob: Option<Vec<u8>> = r.get(2)?;
-                let of_text = r.get::<_, Option<String>>(3)? == Some(super::sha256_hex(&text));
-                let vector = blob.filter(|b| of_text && b.len() == dims * 4).map(|b| {
-                    let float = |c: &[u8]| f32::from_le_bytes([c[0], c[1], c[2], c[3]]);
-                    b.chunks(4).map(float).collect()
-                });
+                let vector = vector_of(&text, blob, r.get(3)?, dims);
                 Ok(Candidate {
                     id: r.get(0)?,
                     scope: r.get(4)?,
+                    text,
+                    vector,
+                })
+            })?;
+            Ok(rows.collect::<Result<_, _>>()?)
+        })
+    }
+
+    /// The facts `suggest` may show (ME-R404): live, never messages, not pinned and not past
+    /// their retention days, of `scope` and of `also`. Reads only: nothing is removed or marked.
+    pub fn facts_to_suggest(
+        &self,
+        tenant: &str,
+        scope: &super::Scope,
+        also: Option<&super::Scope>,
+        model: Option<(&str, usize)>,
+    ) -> Result<Vec<Suggestable>, MemoryError> {
+        let (record_id, dims) = model.unwrap_or_default();
+        let key = scope.key();
+        let other = also.map_or_else(|| key.clone(), super::Scope::key);
+        // The mirror of `<` in `remove_unused`.
+        let cutoff = fmt_ts(self.clock.now() - Duration::days(self.retention_days));
+        self.with_conn(tenant, |conn| {
+            let mut st = conn.prepare(
+                "SELECT f.id, f.scope, f.text, f.valid_from, v.vector, v.text_sha256 FROM facts f \
+                 LEFT JOIN fact_vectors v \
+                    ON v.fact_id = f.id AND v.scope_key = f.scope_key \
+                    AND v.record_id = ?3 AND v.dims = ?4 \
+                 WHERE f.scope_key IN (?1, ?2) AND f.lobe != 'episode' AND f.pinned = 0 \
+                 AND f.retired_at IS NULL AND COALESCE(f.last_used, f.recorded) >= ?5 \
+                 ORDER BY f.rowid",
+            )?;
+            let rows = st.query_map(params![key, other, record_id, dims as i64, cutoff], |r| {
+                let text: String = r.get(2)?;
+                let from: String = r.get(3)?;
+                let vector = vector_of(&text, r.get(4)?, r.get(5)?, dims);
+                Ok(Suggestable {
+                    id: r.get(0)?,
+                    scope: r.get(1)?,
+                    date: from.get(..10).unwrap_or(&from).to_string(),
                     text,
                     vector,
                 })

@@ -1109,6 +1109,16 @@ pub async fn spawn_session_brokers(
             })
         };
 
+        // The memory note (ME-R411), read per request from the run's row.
+        let memory_note_source: vam_inference::MemoryNoteSource = {
+            let store = store_clone_53.clone();
+            let session_id = session_id_clone_53.clone();
+            Arc::new(move || {
+                crate::suggested_memories::note_for_session(&store, &session_id)
+                    .map_err(|e| e.to_string())
+            })
+        };
+
         let store_trace = store_clone_53.clone();
         let session_id_trace = session_id_clone_53.clone();
         let mock_trace_cb: vam_inference::MockTraceCallback =
@@ -1261,6 +1271,7 @@ pub async fn spawn_session_brokers(
         .with_cache_key_source(cache_key_source)
         .with_harness_source(harness_source)
         .with_ledger_note_source(ledger_note_source)
+        .with_memory_note_source(memory_note_source)
         .with_completion_callback(inf_cb)
         .with_budget_refusal_callback(budget_refusal_cb)
         // HH7: the run's token ceilings, checked before each call.

@@ -1,0 +1,55 @@
+id: a-person-shares-a-memory-and-takes-it-back
+title: A person shares a memory with all agents and takes it back
+description: >
+  A fact of one agent is shared and pinned on the list, at once and without a card, and a second agent finds it. After it is moved back, the second agent does not.
+tags: [chat, permissions]
+needs: process
+given:
+  - { piece: org-admin, as: admin }
+  - { piece: org-member, as: member }
+  - memory-broker
+  - agent-that-remembers
+  - agent-with-every-tool-and-memory
+when:
+  - chat: { text: "e2e-step:save Please remember who gets the reports", agent: agent-that-remembers, as: member }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "Remembered f_" } }
+  - expect: { event: memory.ingested, fields: { broker_id: vam.memory, outcome: ingested } }
+  - identity-request: { as: member, credential: key, path: "/v1/me/memories", status: 200, fields: { memories.0.text: "The reports go to Otterquillmarker", memories.0.scope: agent }, remember: { field: memories.0.id, as: own } }
+  - identity-request: { as: member, credential: key, method: patch, path: "/v1/me/memories/{{own}}", status: 200, body: { scope: about_you, pinned: true }, fields: { scope: about_you, pinned: true }, remember: { field: id, as: shared } }
+then:
+  - identity-request: { as: member, credential: key, path: "/v1/approvals", status: 200, fields: { approvals.0: { absent: true } } }
+  - chat: { text: "e2e-step:look Who gets the reports?", agent: agent-with-every-tool-and-memory, as: member }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "Otterquillmarker" } }
+  - identity-request: { as: member, credential: key, method: patch, path: "/v1/me/memories/{{shared}}", status: 200, body: { scope: agent }, fields: { scope: agent, pinned: true }, remember: { field: id, as: back } }
+  - identity-request: { as: member, credential: key, method: patch, path: "/v1/me/memories/{{back}}", status: 200, body: { pinned: false }, fields: { id: "{{back}}", scope: agent, pinned: false } }
+  - identity-request: { as: member, credential: key, path: "/v1/approvals", status: 200, fields: { approvals.0: { absent: true } } }
+  - chat: { text: "e2e-step:again Who gets the reports now?", agent: agent-with-every-tool-and-memory, as: member }
+  - expect: { run: succeeded }
+  - expect: { thread: { role: tool, contains: "\"facts\":" } }
+  - expect: { thread: { role: tool, contains: "Otterquillmarker", absent: true } }
+guards:
+  - vam:brokers/vam-memory/src/broker.rs
+  - vam:brokers/vam-memory/src/store.rs
+  - vam:crates/vam-orchestrator/src/api/mod.rs
+  - vam:crates/vam-orchestrator/src/api/auth.rs
+  - vam:brokers/vam-memory/src/remember.rs
+  - vam:brokers/vam-memory/src/list.rs
+  - vam:crates/vam-orchestrator/src/api/memories.rs
+  - vam:brokers/vam-memory/src/change.rs
+mock:
+  - when: { step: save, stepStart: true }
+    reply: { toolCall: { name: remember, args: { text: "The reports go to Otterquillmarker", category: preference, scope: personal } } }
+  - when: { step: save }
+    reply: { text: Done. }
+  - when: { step: look, stepStart: true }
+    reply: { toolCall: { name: memory, args: { kind: personal, query: "reports go to" }, unoffered: true } }
+  - when: { step: look }
+    reply: { text: Looked. }
+  - when: { step: again, stepStart: true }
+    reply: { toolCall: { name: memory, args: { kind: personal, query: "reports go to" }, unoffered: true } }
+  - when: { step: again }
+    reply: { text: Looked. }
+status: active
+# Proves: ME-R509, ME-R510

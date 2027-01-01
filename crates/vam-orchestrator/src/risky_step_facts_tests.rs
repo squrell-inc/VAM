@@ -24,6 +24,7 @@ fn row(tool: &str, agent_rule: ScopeRule) -> SessionToolTarget {
         deciding_rule: String::new(),
         always_offered: false,
         locked_reason: RELEASED_LOCKED_REASON.into(),
+        for_app_calls: false,
     }
 }
 

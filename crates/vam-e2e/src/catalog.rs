@@ -114,16 +114,42 @@ impl Catalog {
         self.pieces.iter().map(|(_, w)| w).find(|w| w.piece == name)
     }
 
-    /// Scenarios selected by ids and/or tags (all when both are empty).
+    /// Scenarios selected by ids and/or tags (all when both are empty). An `onlyNamed` one is
+    /// selected only by its id.
     pub fn select(&self, ids: &[String], tags: &[String]) -> Vec<&Scenario> {
         self.scenarios
             .iter()
             .map(|(_, s)| s)
             .filter(|s| {
-                (ids.is_empty() && tags.is_empty())
-                    || ids.contains(&s.id)
-                    || s.tags.iter().any(|t| tags.contains(t))
+                ids.contains(&s.id)
+                    || (!s.only_named
+                        && ((ids.is_empty() && tags.is_empty())
+                            || s.tags.iter().any(|t| tags.contains(t))))
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scenario(id: &str, only_named: bool) -> (PathBuf, Scenario) {
+        let text = format!(
+            "id: {id}\ntitle: t\ntags: [chat]\nneeds: process\nwhen: [{{approve: latest}}]\nstatus: active\nonlyNamed: {only_named}\n"
+        );
+        (PathBuf::new(), serde_yaml::from_str(&text).unwrap())
+    }
+
+    #[test]
+    fn an_only_named_scenario_is_selected_by_its_name_alone() {
+        let c = Catalog {
+            scenarios: vec![scenario("plain", false), scenario("slow-one", true)],
+            ..Default::default()
+        };
+        let ids = |v: Vec<&Scenario>| v.iter().map(|s| s.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(c.select(&[], &[])), ["plain"]);
+        assert_eq!(ids(c.select(&[], &["chat".into()])), ["plain"]);
+        assert_eq!(ids(c.select(&["slow-one".into()], &[])), ["slow-one"]);
     }
 }

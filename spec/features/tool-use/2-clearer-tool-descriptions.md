@@ -232,3 +232,5 @@ Changed: none. No existing scenario matches on the old texts.
 | 2026-12-24 | TU-R211, TU-R212 | A | inside the plan | TU2 wave 1 | Scenario setup only: its first agent is one that may not publish. The plain test agent has no rules, so it is offered `page_publish`. What the scenario expects is unchanged |
 | 2026-12-26 | TU-R203, TU-R207 | A | the design asks for it (Part 2, "For the merge") | release | The lanes met: `page_publish` ends with two pointers, to `try_app` and `use_app` |
 | 2026-12-26 | TU-R207 | B | coordinator for Roshan, 2026-12-26 19:43Z (AH3 spec, `spec/features/app-home/3-widget-sizes.md` in Squrell-App) | AH3 | The sentence about `size` says columns by rows, for a card or an app, and the schema lists eight values (AH-R305, AH-R314). |
+| 2026-12-29 | TU-R201 | A | coordinator 2026-12-29 19:22Z | #623 | `page_publish`'s description also names `apps/<name>/app.blocks` (full-apps FA-R49) |
+| 2026-12-31 | TU-R201 | A | the approved FA16 spec (coordinator 2026-12-30T19:50Z) | | `page_publish`'s description says that an app can have many screens, in `screens/` (full-apps FA-R398) |

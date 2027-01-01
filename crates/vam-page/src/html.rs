@@ -3,8 +3,10 @@
 //! attribute names come from the tables, values and text are escaped on the way out.
 
 use crate::asset::{At, UrlUse};
+use crate::block;
 use crate::css::{self, CssChunk};
 use crate::issue::{IssueKind, PageIssue};
+use crate::part::{Added, Sending};
 use crate::rules::{
     html_element_attrs, is_svg_element, DRAWN_DATA_ATTRS, GLOBAL_ATTRS, REFUSED_ATTRS,
     REFUSED_ELEMENTS, RESERVED_DATA_ATTRS, SVG_ANIMATION, SVG_ATTRS, SVG_URL_ATTRS, VOID_ELEMENTS,
@@ -24,6 +26,40 @@ pub(crate) fn clean_page(
     files: &dyn FileSource,
     opts: &CleanOptions,
 ) -> Result<CleanPage, Vec<PageIssue>> {
+    clean_page_as(entry, files, opts, Rules::Page).map(|(page, _)| page)
+}
+
+/// [`clean_page`] for the fragment of an `Html` block; with [`Mode::Place`], its CSS apart.
+pub(crate) fn clean_block(
+    entry: &str,
+    files: &dyn FileSource,
+    opts: &CleanOptions,
+    mode: block::Mode,
+) -> Result<(CleanPage, Vec<block::Placed>), Vec<PageIssue>> {
+    clean_page_as(entry, files, opts, Rules::Block(mode))
+}
+
+/// Which rules hold on top of the page check.
+pub(crate) enum Rules<'a, 's> {
+    Page,
+    /// Those of an app's HTML part; it takes what the fragment sends.
+    Part(&'a mut Sending<'s>),
+    /// Those of an `Html` block.
+    Block(block::Mode),
+}
+
+/// [`clean_page`] under `rules`.
+pub(crate) fn clean_page_as(
+    entry: &str,
+    files: &dyn FileSource,
+    opts: &CleanOptions,
+    rules: Rules<'_, '_>,
+) -> Result<(CleanPage, Vec<block::Placed>), Vec<PageIssue>> {
+    let (part, block) = match rules {
+        Rules::Page => (None, None),
+        Rules::Part(sending) => (Some(sending), None),
+        Rules::Block(mode) => (None, Some(mode)),
+    };
     let limits = opts.effective_limits();
     let entry_path = match resolve("", entry) {
         Ok(p) => p,
@@ -71,34 +107,28 @@ pub(crate) fn clean_page(
     };
 
     let mut cx = Cx {
-        files,
-        limits,
         drawn: opts.drawn,
+        part: part.is_some(),
+        stored: opts.stored,
+        designed: opts.designed,
+        block,
         root: dir_of(&entry_path),
-        issues: Vec::new(),
-        warnings: Vec::new(),
-        assets: Vec::new(),
-        asset_total: 0,
-        assets_capped: false,
-        named_fonts: Vec::new(),
-        declared_fonts: Vec::new(),
         allowed_fonts: opts.allowed_fonts.clone(),
-        actions: Vec::new(),
-        chromium_warned: Vec::new(),
-        failed_reads: Default::default(),
-        refused_assets: Default::default(),
+        ..Cx::new(files, limits)
     };
     let parsed = sink::parse(text, &limits);
     if let Some((kind, line)) = parsed.stopped {
         return Err(vec![cap_issue(kind, &entry_path, line, &limits)]);
     }
     let mut walk = Walker::new(&mut cx, &parsed, entry_path.clone(), Mode::Page);
+    walk.sending = part;
     walk.document();
     let done = walk.finish();
+    let mut placed = Vec::new();
     let css = if done.css_too_large {
         String::new()
     } else {
-        css::sheets(&mut cx, &done.css)
+        css::sheets(&mut cx, &done.css, &mut placed)
     };
     let fonts = cx.finish_fonts();
     if !cx.issues.is_empty() {
@@ -106,7 +136,7 @@ pub(crate) fn clean_page(
         all.append(&mut cx.warnings);
         return Err(all);
     }
-    Ok(CleanPage {
+    let page = CleanPage {
         format: FORMAT,
         title: done.title.unwrap_or_default(),
         lang: done.lang,
@@ -116,7 +146,8 @@ pub(crate) fn clean_page(
         fonts,
         actions: std::mem::take(&mut cx.actions),
         warnings: std::mem::take(&mut cx.warnings),
-    })
+    };
+    Ok((page, placed))
 }
 
 /// The issue for a parse stopped early because the input is far past a cap.
@@ -239,7 +270,9 @@ struct Done {
     lang: Option<String>,
 }
 
-struct Walker<'w, 'a> {
+struct Walker<'w, 'a, 's> {
+    /// Set while an HTML part is checked.
+    sending: Option<&'w mut Sending<'s>>,
     cx: &'w mut Cx<'a>,
     parsed: &'w Parsed,
     file: String,
@@ -258,9 +291,10 @@ struct Walker<'w, 'a> {
     last_heading: u8,
 }
 
-impl<'w, 'a> Walker<'w, 'a> {
+impl<'w, 'a, 's> Walker<'w, 'a, 's> {
     fn new(cx: &'w mut Cx<'a>, parsed: &'w Parsed, file: String, mode: Mode) -> Self {
         Walker {
+            sending: None,
             cx,
             parsed,
             file,
@@ -404,6 +438,12 @@ impl<'w, 'a> Walker<'w, 'a> {
                 "remove the script; use data-vam-* attributes (screens, toggle, sort, filter, actions) for behaviour",
             );
             return;
+        }
+        if self.cx.part && ctx.in_body {
+            if let Some((kind, message, fix)) = crate::part::element(local, is_svg) {
+                self.issue(kind, line, message, fix);
+                return;
+            }
         }
         let inner = Ctx {
             depth,
@@ -696,21 +736,23 @@ impl<'w, 'a> Walker<'w, 'a> {
         inner: Ctx,
     ) {
         let out_attrs = self.attributes(local, svg, allowed, attrs, line);
+        if self.cx.part && ctx.in_body {
+            self.part_attributes(local, attrs, &out_attrs, line);
+        }
         if !svg {
             self.html_warnings(local, attrs, line, ctx);
         }
         let emit = self.emitting(ctx);
+        let mut out_attrs = out_attrs;
+        let part = emit && self.sending.is_some();
+        let added = if part {
+            self.press(local, svg, &mut out_attrs, line)
+        } else {
+            Added::default()
+        };
         if emit {
-            self.out.push('<');
-            self.out.push_str(local);
-            for (name, value) in &out_attrs {
-                self.out.push(' ');
-                self.out.push_str(name);
-                self.out.push_str("=\"");
-                escape_attr(&mut self.out, value);
-                self.out.push('"');
-            }
-            self.out.push('>');
+            self.out.push_str(&added.before);
+            self.open_tag(local, &out_attrs);
             if matches!(local, "pre" | "textarea") && first_text_starts_with_newline(node) {
                 self.out.push('\n');
             }
@@ -722,10 +764,67 @@ impl<'w, 'a> Walker<'w, 'a> {
             };
             self.children(node, inner);
         }
+        let mut added = added;
+        if part {
+            if let Some(sending) = self.sending.as_deref_mut() {
+                sending.leave(local, &mut added);
+            }
+        }
         if emit && !(!svg && VOID_ELEMENTS.contains(&local)) {
+            self.out.push_str(&added.last);
             self.out.push_str("</");
             self.out.push_str(local);
             self.out.push('>');
+            self.out.push_str(&added.after);
+        }
+    }
+
+    fn open_tag(&mut self, local: &str, attrs: &[(String, String)]) {
+        self.out.push('<');
+        self.out.push_str(local);
+        for (name, value) in attrs {
+            self.out.push(' ');
+            self.out.push_str(name);
+            self.out.push_str("=\"");
+            escape_attr(&mut self.out, value);
+            self.out.push('"');
+        }
+        self.out.push('>');
+    }
+
+    /// What one element of a part sends, what may not send so, and what VAM adds to it.
+    fn press(
+        &mut self,
+        local: &str,
+        svg: bool,
+        attrs: &mut Vec<(String, String)>,
+        line: u32,
+    ) -> Added {
+        let Some(sending) = self.sending.as_deref_mut() else {
+            return Added::default();
+        };
+        let (added, wrong) = sending.enter(local, svg, attrs, line);
+        for (message, fix) in wrong {
+            self.issue(IssueKind::AttributeNotAllowed, line, message, fix);
+        }
+        added
+    }
+
+    fn part_attributes(
+        &mut self,
+        local: &str,
+        attrs: &[Attribute],
+        out: &[(String, String)],
+        line: u32,
+    ) {
+        let written: Vec<(String, String)> = attrs
+            .iter()
+            .map(|a| (attr_name(&a.name), a.value.to_string()))
+            .collect();
+        let style = out.iter().find(|(name, _)| name == "style");
+        let style = style.map(|(_, value)| value.as_str());
+        for issue in crate::part::attributes(local, &written, style, &self.file, line) {
+            self.cx.report(issue);
         }
     }
 
@@ -854,6 +953,37 @@ impl<'w, 'a> Walker<'w, 'a> {
                 }
                 continue;
             }
+            // VAM makes the pop-ups: a block has none of its own.
+            if let Some(mode) = self.cx.block {
+                if matches!(
+                    lower.as_str(),
+                    "popover" | "popovertarget" | "popovertargetaction"
+                ) {
+                    if mode == block::Mode::Refuse {
+                        self.issue(
+                            IssueKind::AttributeNotAllowed,
+                            line,
+                            format!("`{name}` is not allowed in an `Html` block"),
+                            "VAM makes the pop-ups, use Dialog or Detail",
+                        );
+                    }
+                    continue;
+                }
+            }
+            // VAM's own ids are `vam-…`: a block takes none and points at none.
+            if let Some(mode) = self.cx.block {
+                if name == "id" && value.starts_with("vam-") {
+                    if mode == block::Mode::Refuse {
+                        self.issue(
+                            IssueKind::ReservedAttribute,
+                            line,
+                            format!("`{name}=\"{value}\"`: ids that start with vam- are VAM's"),
+                            "use another id",
+                        );
+                    }
+                    continue;
+                }
+            }
             if GLOBAL_ATTRS.contains(&name.as_str()) {
                 out.push((name, value));
                 continue;
@@ -980,7 +1110,9 @@ impl<'w, 'a> Walker<'w, 'a> {
                 IssueKind::ReservedAttribute,
                 line,
                 format!("`{name}` works only in an app made from Blocks"),
-                if name.starts_with("data-vam-ask") {
+                if name == "data-vam-approvers" {
+                    "remove it; VAM writes it on the buttons that `page.json` marks"
+                } else if name.starts_with("data-vam-ask") {
                     "remove it, or make the page an app and use Ask(label, text)"
                 } else {
                     "remove it, or make the page an app and use Dialog, Detail or Filter"
@@ -988,7 +1120,9 @@ impl<'w, 'a> Walker<'w, 'a> {
             );
             return None;
         }
-        if !RESERVED_DATA_ATTRS.contains(&name) {
+        // The action of a form that asks first (FA-R320), which only a drawn page has.
+        let asks = name == "data-vam-asks" && self.cx.drawn;
+        if !asks && !RESERVED_DATA_ATTRS.contains(&name) {
             self.issue(
                 IssueKind::ReservedAttribute,
                 line,
@@ -998,7 +1132,7 @@ impl<'w, 'a> Walker<'w, 'a> {
             return None;
         }
         match name {
-            "data-vam-action" => {
+            "data-vam-action" | "data-vam-asks" => {
                 if valid_action(value) {
                     self.cx.add_action(value);
                     Some((name.to_string(), value.to_string()))

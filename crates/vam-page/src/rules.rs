@@ -68,7 +68,8 @@ pub(crate) const RESERVED_DATA_ATTRS: &[&str] = &[
 ];
 
 /// `data-vam-*` that only a page drawn from Blocks may have (`CleanOptions::drawn`): the button that
-/// opens a chat with a message typed in (TD-R52), and the parts of pop-ups and filters (AL-R301).
+/// opens a chat with a message typed in (TD-R52), the parts of pop-ups and filters (AL-R301), and
+/// the mark of an approvers-only button (TA-R175).
 pub(crate) const DRAWN_DATA_ATTRS: &[&str] = &[
     "data-vam-ask",
     "data-vam-ask-name",
@@ -77,6 +78,7 @@ pub(crate) const DRAWN_DATA_ATTRS: &[&str] = &[
     "data-vam-pick",
     "data-vam-is",
     "data-vam-none",
+    "data-vam-approvers",
 ];
 
 /// HTML elements kept, each with its own attributes on top of [`GLOBAL_ATTRS`]. `href` on `a` and

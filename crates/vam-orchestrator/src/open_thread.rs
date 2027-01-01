@@ -208,7 +208,7 @@ fn answer(
         .lock()
         .map_err(|_| OrchestratorError::StorageUnavailable)?;
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let (thread_id, opened) = open_in(&tx, &opener, &request, pause, now)?;
+    let (thread_id, opened) = open_in(&tx, &opener, &request, pause.as_deref(), now)?;
     tx.commit()?;
     Ok(json!({ "threadId": thread_id, "opened": opened }))
 }
