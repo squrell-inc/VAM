@@ -1623,9 +1623,10 @@ pub(crate) mod tests {
     async fn a_cut_run_says_send_it_to_a_file() {
         let _ws = workspace_root_guard();
         let mut args = prost_types::Struct::default();
-        // One byte past the 2 MiB cut: the run reads all of it, so the command ends by itself,
-        // whatever the size of the pipe, and does not wait for its time limit.
-        let (key, value) = text_arg("command", "head -c 2097153 /dev/zero | tr '\\0' x");
+        // One byte past the 2 MiB cut, from one program that takes the place of `sh`: a pipeline
+        // forks, and the tool process runs under RLIMIT_NPROC, which counts every thread of the
+        // host UID, so on a busy non-root CI runner the fork failed and `sh` exited 2.
+        let (key, value) = text_arg("command", "exec head -c 2097153 /dev/zero");
         args.fields.insert(key, value);
         let res = execute_tool_subprocess("run", Some(&args), Duration::from_secs(20), None)
             .await
@@ -1633,7 +1634,7 @@ pub(crate) mod tests {
         assert_eq!(res.exit_code, 0, "{}", res.system_logs);
         let out = String::from_utf8(res.stdout).unwrap();
         assert!(out.ends_with(
-            "x\n[Stdout truncated at limit. Send the output to a file, then read the part you need.]"
+            "\0\n[Stdout truncated at limit. Send the output to a file, then read the part you need.]"
         ));
         assert_eq!(
             super::cut_note("Stderr", "ms365_mail_search"),
