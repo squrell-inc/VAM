@@ -103,6 +103,16 @@ vam node status                                # base: vam/base:2 (..., verified
 
 Or open the app at `https://<host>:8080/` and sign in with the key. `vamd` serves TLS by default with a certificate it makes itself; `set-ca` makes your CLI trust it. To add a password-based admin afterwards, see [Users and roles](/getting-started/users-and-roles/).
 
+### Behind a web server
+
+If a web server such as nginx sits in front of `vamd`, raise its limit on the size of a request. nginx stops at 1 MB unless told otherwise, and then attaching a larger file fails with `413 Payload Too Large`. `vamd` takes workspace files up to 32 MiB, and the desktop app sends them as base64, which is a third larger. In the `server` block that forwards to `vamd`:
+
+```nginx
+client_max_body_size 45m;
+```
+
+Check the file and reload with `sudo nginx -t && sudo nginx -s reload`.
+
 ---
 
 ## The standard base: `vam/base:2`
