@@ -1623,9 +1623,9 @@ pub(crate) mod tests {
     async fn a_cut_run_says_send_it_to_a_file() {
         let _ws = workspace_root_guard();
         let mut args = prost_types::Struct::default();
-        // Just past the 2 MiB cut: what is not read fits in the pipe, so the command ends by
-        // itself and the run does not wait for its time limit.
-        let (key, value) = text_arg("command", "head -c 2130000 /dev/zero | tr '\\0' x");
+        // One byte past the 2 MiB cut: the run reads all of it, so the command ends by itself,
+        // whatever the size of the pipe, and does not wait for its time limit.
+        let (key, value) = text_arg("command", "head -c 2097153 /dev/zero | tr '\\0' x");
         args.fields.insert(key, value);
         let res = execute_tool_subprocess("run", Some(&args), Duration::from_secs(20), None)
             .await

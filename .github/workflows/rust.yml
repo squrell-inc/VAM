@@ -689,7 +689,21 @@ jobs:
         if: always()
         run: |
           out="$RUNNER_TEMP/e2e-fc"
-          for f in "$out"/briefs/*.md; do [ -f "$f" ] && { echo "::group::brief $(basename "$f")"; head -c 6000 "$f"; echo; echo "::endgroup::"; }; done
+          # These logs are public: cut colour codes, anything named like a credential, and any
+          # long unbroken string (tokens, signatures), before printing.
+          redact() {
+            sed -E -e 's/\x1b\[[0-9;]*m//g' \
+              -e 's/((bearer|basic) +)[A-Za-z0-9._~+\/=-]+/\1[redacted]/Ig' \
+              -e 's/((api[_-]?key|token|secret|password|passwd|authorization|bearer|cookie|credential)s?[\\"'\'' ]*[=: ][\\"'\'' ]*)[^\\"'\'' ,}]+/\1[redacted]/Ig' \
+              -e 's#[A-Za-z0-9+/_=-]{48,}#[redacted]#g'
+          }
+          # The whole brief: a failed run's events are past its first kilobytes.
+          for f in "$out"/briefs/*.md; do [ -f "$f" ] && { echo "::group::brief $(basename "$f")"; redact < "$f" | head -c 60000; echo; echo "::endgroup::"; }; done
+          if grep -aq "^FAIL " "$RUNNER_TEMP/vmlogs/scenarios.log" 2>/dev/null; then
+            echo "::group::node log of a failed lane (bake, boot path, restore, warnings)"
+            redact < "$out/vamd/vamd.log" 2>/dev/null | grep -aE "golden|Golden|snapshot|restore|Restore|boot path|cold|WARN|ERROR|image" | grep -av "bake soak" | cut -c1-900 | tail -n 600 || true
+            echo "::endgroup::"
+          fi
           # The bake lines come first in vamd.log and fall off the tail below once the soak
           # has run: print them on their own.
           echo "::group::golden bake, key and soak (vamd.log, head)"
